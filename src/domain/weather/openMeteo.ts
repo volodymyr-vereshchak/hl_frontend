@@ -341,3 +341,122 @@ export function matchLocations(
     return best
   })
 }
+
+// ── archive availability ───────────────────────────────────────────────────
+
+/** Days back the availability probe looks: well past the usual 5-7 day lag. */
+export const PROBE_BACK_DAYS = 14
+/** Anywhere will do — ERA5 is published for the whole globe at once. */
+export const PROBE_FALLBACK_POINT: LatLon = { lat: 48.5, lon: 32.0 }
+
+/** A tiny archive request (one point, one daily variable) from
+ *  today - PROBE_BACK_DAYS to yesterday. */
+export function archiveProbeUrl(point: LatLon, today = new Date()): string {
+  const start = new Date(today)
+  start.setDate(start.getDate() - PROBE_BACK_DAYS)
+  const end = new Date(today)
+  end.setDate(end.getDate() - 1)
+  const p = new URLSearchParams({
+    latitude: point.lat.toFixed(5),
+    longitude: point.lon.toFixed(5),
+    start_date: isoDay(start),
+    end_date: isoDay(end),
+    daily: 'temperature_2m_mean',
+    timezone: 'Europe/Kyiv',
+  })
+  return `${ARCHIVE_URL}?${p.toString()}`
+}
+
+/** The end of the range named in an Open-Meteo refusal:
+ *  "Parameter 'end_date' is out of allowed range from 1940-01-01 to 2026-11-29". */
+export function parseAllowedRangeEnd(reason: string): string | null {
+  const m = reason.match(/allowed range from \d{4}-\d{2}-\d{2} to (\d{4}-\d{2}-\d{2})/i)
+  return m ? m[1] : null
+}
+
+/**
+ * The last day the archive has, read from the probe's answer: the allowed
+ * range of a refusal, or the last day with a value of a normal answer.
+ * null = the answer tells nothing (no values at all, an unrelated error).
+ */
+export function archiveEndFromProbe(text: string): string | null {
+  let raw: OpenMeteoJson | OpenMeteoJson[]
+  try {
+    raw = JSON.parse(text) as OpenMeteoJson | OpenMeteoJson[]
+  } catch {
+    return null
+  }
+  const data = Array.isArray(raw) ? raw[0] : raw
+  if (!data || typeof data !== 'object') return null
+  if (data.error) return parseAllowedRangeEnd(String(data.reason ?? ''))
+  const time = data.daily?.time ?? []
+  const values = data.daily?.temperature_2m_mean ?? []
+  for (let i = time.length - 1; i >= 0; i--) {
+    if (values[i] != null) return dayStamp(time[i])
+  }
+  return null
+}
+
+export type ProbeFetch = (url: string, init?: RequestInit) => Promise<Response>
+
+/**
+ * Asks Open-Meteo (from the browser) which day its archive reaches. Rejects
+ * when there is no answer — no internet, a timeout, nothing readable.
+ */
+export async function probeArchiveLastDay(
+  point: LatLon = PROBE_FALLBACK_POINT,
+  { fetchFn = fetch, today = new Date(), timeoutMs = 10_000 }: { fetchFn?: ProbeFetch; today?: Date; timeoutMs?: number } = {},
+): Promise<string> {
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs)
+  try {
+    const resp = await fetchFn(archiveProbeUrl(point, today), { signal: ctrl.signal })
+    const day = archiveEndFromProbe(await resp.text())
+    if (!day) throw new Error(`Open-Meteo: HTTP ${resp.status}`)
+    return day
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Gap ranges split at the archive's last day: what can be had now, and what
+ *  Open-Meteo has not published yet (the forecast covers those). */
+export function splitGapsAt(
+  ranges: { first: string; last: string }[],
+  lastDay: string,
+): { now: { first: string; last: string }[]; later: { first: string; last: string }[] } {
+  const now: { first: string; last: string }[] = []
+  const later: { first: string; last: string }[] = []
+  const next = isoDay(new Date(Date.parse(`${lastDay}T12:00:00`) + 86_400_000))
+  for (const r of ranges) {
+    if (r.last <= lastDay) now.push(r)
+    else if (r.first > lastDay) later.push(r)
+    else {
+      now.push({ first: r.first, last: lastDay })
+      later.push({ first: next, last: r.last })
+    }
+  }
+  return { now, later }
+}
+
+/**
+ * What an unreadable weather file actually holds when it is not weather:
+ * Open-Meteo's JSON refusal (its reason), or an error without one — an HTML
+ * page saved instead of the data. null = just not a weather file.
+ */
+export function weatherFileProblem(text: string): { kind: 'reason'; reason: string } | { kind: 'error' } | null {
+  const t = text.replace(/^\uFEFF/, '').trimStart()
+  if (t.startsWith('<')) return { kind: 'error' }
+  if (t.startsWith('{') || t.startsWith('[')) {
+    try {
+      const data = JSON.parse(t) as { error?: unknown; reason?: unknown } | { error?: unknown; reason?: unknown }[]
+      const first = Array.isArray(data) ? data[0] : data
+      if (first && typeof first === 'object' && (first.error || first.reason)) {
+        return first.reason ? { kind: 'reason', reason: String(first.reason) } : { kind: 'error' }
+      }
+    } catch {
+      return null
+    }
+  }
+  return null
+}

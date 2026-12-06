@@ -47,6 +47,8 @@ import { TimeAxisTick, timeAxisHeight } from '@/features/archive/TimeAxisTick'
 import { ChartLinePicker } from '@/features/reports/ChartLinePicker'
 import { pollPhaseLabel } from '@/features/reports/pollPhase'
 import { useLanguage } from '@/locales/LanguageContext'
+import { forecastAreas as buildForecastAreas } from './ForecastAreas'
+import { forecastAreaFill, forecastRanges, splitByForecast } from './forecastSplit'
 import { fmtDay, fmtNumber, fmtSigned, isoDay, shiftDay } from './format'
 
 const MONO = "'JetBrains Mono Variable', monospace"
@@ -78,6 +80,8 @@ type Mode = 'model' | 'compare'
 /** «Модель і тренди» for all stations together. */
 const ALL = '__all__'
 type View = 'chart' | 'table'
+/** Row flag of the «Модель» chart (its other keys are station names). */
+const FORECAST_KEY = '__forecast'
 
 interface Row extends StationDeviation {
   /** The analysis' expected in line m³ (the 1С scale undone). */
@@ -90,6 +94,9 @@ interface Row extends StationDeviation {
 
 interface Result {
   days: string[]
+  /** True where the branch weather of the day is a forecast, not archive
+   *  fact: the model there will change once the fact is downloaded. */
+  forecast: boolean[]
   stations: Row[]
   common: (number | null)[]
 }
@@ -214,7 +221,13 @@ export function LinesTab({ branchId, status }: { branchId: number; status: GrsMo
           modelNetBefore: lead(modelNet),
         }
       })
-      setResult({ days: cut(analysis.days), stations, common: cut(out.common) })
+      const forecast = analysis.days.map((_, i) => !!analysis.forecast?.[i])
+      setResult({
+        days: cut(analysis.days),
+        forecast: cut(forecast),
+        stations,
+        common: cut(out.common),
+      })
       // The five furthest from their model shown at first.
       const worst = new Set(
         stations
@@ -247,7 +260,10 @@ export function LinesTab({ branchId, status }: { branchId: number; status: GrsMo
     if (!result) return []
     if (mode === 'model') {
       return result.days.map((day, i) => {
-        const row: Record<string, string | number | null> = { period: day }
+        const row: Record<string, string | number | boolean | null> = {
+          period: day,
+          [FORECAST_KEY]: result.forecast[i],
+        }
         result.stations.forEach((s) => {
           row[s.name] = s.week[i] == null ? null : Math.round(s.week[i]! * 10) / 10
         })
@@ -267,6 +283,8 @@ export function LinesTab({ branchId, status }: { branchId: number; status: GrsMo
         v != null && v > 0 && b[i] != null && b[i]! > 0 ? Math.log(v / b[i]!) : null,
       )
     const daily = ratio(fact, model)
+    // Solid on fact weather, dashed on forecast weather, joined at the edge.
+    const split = splitByForecast(model, result.forecast)
     // The week before the period feeds the first days' 7-day mean, as it
     // does in the «Модель» mode; otherwise it began on the fifth day.
     const runUp = compared.length ? Math.min(...compared.map((s) => s.netBefore.length)) : 0
@@ -282,12 +300,19 @@ export function LinesTab({ branchId, status }: { branchId: number; status: GrsMo
       period: day,
       fact: round(fact[i]),
       model: round(model[i]),
+      modelFact: round(split.fact[i]),
+      modelAhead: round(split.ahead[i]),
+      forecast: result.forecast[i],
       // The day alone, and the 7 days up to it: one day of a village GRS
       // swings by 10 % on its own, the week is what the limit judges.
       vsModelDay: daily[i] == null ? null : round((Math.exp(daily[i]!) - 1) * 100, 1),
       vsModel: round(vsModel[i], 1),
     }))
   }, [result, mode, compared])
+  const forecastSpans = useMemo(
+    () => (result ? forecastRanges(result.days, result.forecast) : []),
+    [result],
+  )
 
   if (!mapped.length) {
     return (
@@ -304,7 +329,10 @@ export function LinesTab({ branchId, status }: { branchId: number; status: GrsMo
     model: dark ? '#69db7c' : '#2b8a3e',
     day: dark ? '#91a7ff' : '#748ffc',
     week: dark ? '#ff8787' : '#e03131',
+    forecastArea: forecastAreaFill(dark),
   }
+  const forecastAreas = result ? buildForecastAreas(result.days, result.forecast, dark) : []
+  const forecastNote = t('gmLinesForecastWeatherNote')
   const colorOf = (k: number) => PALETTE[k % PALETTE.length]
   const fmtX = (value: string): [string, string] => [
     new Date(`${value}T00:00:00`).toLocaleDateString(locale, { day: '2-digit', month: '2-digit' }),
@@ -430,8 +458,14 @@ export function LinesTab({ branchId, status }: { branchId: number; status: GrsMo
             {mode === 'compare' && (
               <Group gap="md">
                 <Legend color={c.fact} label={t('gmLinesFact')} />
-                <Legend color={c.model} label={t('gmLinesByModel')} dashed />
+                <Legend color={c.model} label={t('gmLinesModelFactWeather')} />
+                {forecastSpans.length > 0 && (
+                  <Legend color={c.model} label={t('gmLinesModelForecastWeather')} dashed />
+                )}
               </Group>
+            )}
+            {mode === 'model' && forecastSpans.length > 0 && (
+              <Legend color={c.forecastArea} label={t('gmLinesForecastWeatherDays')} block />
             )}
           </Group>
 
@@ -451,6 +485,11 @@ export function LinesTab({ branchId, status }: { branchId: number; status: GrsMo
                     active && payload?.length ? (
                       <ChartTip
                         title={fmtDay(String(label), locale)}
+                        note={
+                          (payload[0]?.payload as Record<string, unknown> | undefined)?.[FORECAST_KEY]
+                            ? forecastNote
+                            : undefined
+                        }
                         rows={[...payload]
                           .filter((p) => p.value != null)
                           .sort((a, b) => Math.abs(Number(b.value)) - Math.abs(Number(a.value)))
@@ -463,6 +502,7 @@ export function LinesTab({ branchId, status }: { branchId: number; status: GrsMo
                     ) : null
                   }
                 />
+                {forecastAreas}
                 <ReferenceLine y={0} stroke={c.axis} strokeDasharray="4 4" />
                 <ReferenceLine y={WEEK_LIMIT} stroke="#fa5252" strokeDasharray="2 4" />
                 <ReferenceLine y={-WEEK_LIMIT} stroke="#fa5252" strokeDasharray="2 4" />
@@ -511,12 +551,14 @@ export function LinesTab({ branchId, status }: { branchId: number; status: GrsMo
                             model: number | null
                             vsModelDay: number | null
                             vsModel: number | null
+                            forecast: boolean
                           }
                         | undefined
                       if (!active || !r) return null
                       return (
                         <ChartTip
                           title={fmtDay(String(label), locale)}
+                          note={r.forecast ? forecastNote : undefined}
                           rows={[
                             {
                               color: c.fact,
@@ -525,7 +567,9 @@ export function LinesTab({ branchId, status }: { branchId: number; status: GrsMo
                             },
                             {
                               color: c.model,
-                              label: t('gmLinesByModel'),
+                              label: t(
+                                r.forecast ? 'gmLinesModelForecastWeather' : 'gmLinesModelFactWeather',
+                              ),
                               value: r.model == null ? '—' : `${fmtNumber(r.model, 0, locale)} м³`,
                             },
                             {
@@ -551,9 +595,18 @@ export function LinesTab({ branchId, status }: { branchId: number; status: GrsMo
                     dot={false}
                     isAnimationActive={false}
                   />
+                  {forecastAreas}
                   <Line
-                    name={t('gmLinesByModel')}
-                    dataKey="model"
+                    name={t('gmLinesModelFactWeather')}
+                    dataKey="modelFact"
+                    stroke={c.model}
+                    strokeWidth={1.5}
+                    dot={false}
+                    isAnimationActive={false}
+                  />
+                  <Line
+                    name={t('gmLinesModelForecastWeather')}
+                    dataKey="modelAhead"
                     stroke={c.model}
                     strokeWidth={1.5}
                     strokeDasharray="5 4"
@@ -586,12 +639,14 @@ export function LinesTab({ branchId, status }: { branchId: number; status: GrsMo
                             model: number | null
                             vsModelDay: number | null
                             vsModel: number | null
+                            forecast: boolean
                           }
                         | undefined
                       if (!active || !r) return null
                       return (
                         <ChartTip
                           title={fmtDay(String(label), locale)}
+                          note={r.forecast ? forecastNote : undefined}
                           rows={[
                             {
                               color: c.fact,
@@ -600,7 +655,9 @@ export function LinesTab({ branchId, status }: { branchId: number; status: GrsMo
                             },
                             {
                               color: c.model,
-                              label: t('gmLinesByModel'),
+                              label: t(
+                                r.forecast ? 'gmLinesModelForecastWeather' : 'gmLinesModelFactWeather',
+                              ),
                               value: r.model == null ? '—' : `${fmtNumber(r.model, 0, locale)} м³`,
                             },
                             {
@@ -618,6 +675,7 @@ export function LinesTab({ branchId, status }: { branchId: number; status: GrsMo
                       )
                     }}
                   />
+                  {forecastAreas}
                   <ReferenceLine y={0} stroke={c.axis} strokeDasharray="4 4" />
                   <ReferenceLine y={WEEK_LIMIT} stroke="#fa5252" strokeDasharray="2 4" />
                   <ReferenceLine y={-WEEK_LIMIT} stroke="#fa5252" strokeDasharray="2 4" />
@@ -745,11 +803,25 @@ function Num({ children }: { children: React.ReactNode }) {
   )
 }
 
-function Legend({ color, label, dashed }: { color: string; label: string; dashed?: boolean }) {
+function Legend({
+  color,
+  label,
+  dashed,
+  block,
+}: {
+  color: string
+  label: string
+  dashed?: boolean
+  block?: boolean
+}) {
   return (
     <Group gap={6} wrap="nowrap">
       <span
-        style={{ width: 18, height: 0, borderTop: `2px ${dashed ? 'dashed' : 'solid'} ${color}` }}
+        style={
+          block
+            ? { width: 14, height: 10, background: color, borderRadius: 2 }
+            : { width: 18, height: 0, borderTop: `2px ${dashed ? 'dashed' : 'solid'} ${color}` }
+        }
       />
       <Text size="xs" c="dimmed">
         {label}
@@ -763,9 +835,12 @@ function Legend({ color, label, dashed }: { color: string; label: string; dashed
 function ChartTip({
   title,
   rows,
+  note,
 }: {
   title: string
   rows: { color: string; label: string; value: string }[]
+  /** A line under the rows, e.g. that the day's weather is a forecast. */
+  note?: string
 }) {
   return (
     <div
@@ -783,6 +858,11 @@ function ChartTip({
       <Text size="xs" fw={700} mb={4}>
         {title}
       </Text>
+      {note && (
+        <Text size="xs" c="grape" mb={4} maw={260}>
+          {note}
+        </Text>
+      )}
       {rows.map((r) => (
         <Group key={r.label} gap="xs" justify="space-between" wrap="nowrap">
           <Group gap={6} wrap="nowrap">

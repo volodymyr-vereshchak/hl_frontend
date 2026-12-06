@@ -36,6 +36,8 @@ import { DatePickerInput } from '@mantine/dates'
 import { TimeAxisTick, timeAxisHeight } from '@/features/archive/TimeAxisTick'
 import { writeSheets } from '@/lib/xlsx'
 import { useLanguage } from '@/locales/LanguageContext'
+import { forecastAreas as buildForecastAreas } from './ForecastAreas'
+import { forecastAreaFill, forecastRanges } from './forecastSplit'
 import { fmtDay, fmtNumber, fmtSigned, isoDay, shiftDay } from './format'
 import { Tile } from './ModelTab'
 
@@ -252,6 +254,7 @@ export function AnalysisTab({ branchId, status }: { branchId: number; status: Gr
     over: dark ? 'rgba(255,107,107,0.28)' : 'rgba(250,82,82,0.18)',
     under: dark ? 'rgba(77,171,247,0.28)' : 'rgba(28,126,214,0.18)',
     today: dark ? '#e6edf0' : '#22313a',
+    forecastArea: forecastAreaFill(dark),
   }
   const fmtX = (value: string): [string, string] => [
     new Date(`${value}T00:00:00`).toLocaleDateString(locale, {
@@ -290,6 +293,11 @@ export function AnalysisTab({ branchId, status }: { branchId: number; status: Gr
     data.days.includes(data.last_fact_day) &&
     data.last_fact_day !== data.days[data.days.length - 1]
   const title = active === TOTAL ? t('gmAllStations') : active
+  // Days whose weather is a forecast: shaded the same as on «За лініями»,
+  // under the episode marks.
+  const forecastSpans = forecastRanges(data.days, data.forecast ?? [])
+  const forecastAreas = (yAxisId: string) =>
+    buildForecastAreas(data.days, data.forecast ?? [], dark, yAxisId)
 
   const tooltip = (
     <Tooltip
@@ -328,6 +336,11 @@ export function AnalysisTab({ branchId, status }: { branchId: number; status: Gr
                 </Badge>
               )}
             </Group>
+            {r.forecast && (
+              <Text size="xs" c="grape" mb={4} maw={260}>
+                {t('gmLinesForecastWeatherNote')}
+              </Text>
+            )}
             <TipRow label={t('gmFact')} value={r.y != null ? fmtNumber(r.y, 1, locale) : null} />
             <TipRow
               label={t('gmExpected')}
@@ -531,6 +544,9 @@ export function AnalysisTab({ branchId, status }: { branchId: number; status: Gr
               <Legend color={c.expected} label={t('gmExpected')} />
               <Legend color={c.ahead} label={t('gmForecast')} dashed />
               {marks.length > 0 && <Legend color={c.alarm} label={t('gmEpisodes')} block />}
+              {forecastSpans.length > 0 && (
+                <Legend color={c.forecastArea} label={t('gmLinesForecastWeatherDays')} block />
+              )}
             </Group>
           </Group>
           <ResponsiveContainer width="100%" height={volumeHeight}>
@@ -539,6 +555,7 @@ export function AnalysisTab({ branchId, status }: { branchId: number; status: Gr
               {xAxis}
               <YAxis yAxisId="v" width={56} tick={{ fontSize: 11, fill: c.axis }} />
               {tooltip}
+              {forecastAreas('v')}
               {marks.map((e) => (
                 <ReferenceArea
                   key={`${e.start}${e.end}`}
@@ -630,6 +647,7 @@ export function AnalysisTab({ branchId, status }: { branchId: number; status: Gr
                 tickFormatter={(v) => `${Math.round(Number(v))}%`}
               />
               {tooltip}
+              {forecastAreas('d')}
               <Area
                 yAxisId="d"
                 dataKey="band"

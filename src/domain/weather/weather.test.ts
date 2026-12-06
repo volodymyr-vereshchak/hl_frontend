@@ -1,7 +1,13 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { parseCoordinates } from './coords'
 import {
+  archiveEndFromProbe,
   archiveLastDay,
+  archiveProbeUrl,
+  parseAllowedRangeEnd,
+  probeArchiveLastDay,
+  splitGapsAt,
+  weatherFileProblem,
   archiveUrl,
   forecastUrl,
   matchLocations,
@@ -183,5 +189,135 @@ describe('matching a file to a planned request', () => {
       { lat: 48.0, lon: 35.3 },
     ]
     expect(matchLocations(cells, points, [[0, 2], [1, 3]])).toEqual([1, 3])
+  })
+})
+
+describe('Open-Meteo archive availability', () => {
+  const refusal = JSON.stringify({
+    error: true,
+    reason: "Parameter 'end_date' is out of allowed range from 1940-01-01 to 2026-11-29",
+  })
+  const answer = JSON.stringify({
+    latitude: 47.8,
+    longitude: 35.2,
+    daily: {
+      time: ['2026-11-28', '2026-11-29', '2026-11-30', '2026-12-01'],
+      temperature_2m_mean: [1.2, 0.4, null, null],
+    },
+  })
+
+  it('asks one point for the last two weeks up to yesterday', () => {
+    const url = new URL(archiveProbeUrl({ lat: 47.8, lon: 35.2 }, new Date(2026, 11, 6)))
+    expect(url.origin + url.pathname).toBe('https://archive-api.open-meteo.com/v1/archive')
+    expect(url.searchParams.get('start_date')).toBe('2026-11-22')
+    expect(url.searchParams.get('end_date')).toBe('2026-12-05')
+    expect(url.searchParams.get('daily')).toBe('temperature_2m_mean')
+  })
+
+  it('reads the allowed range of a refusal', () => {
+    expect(parseAllowedRangeEnd("out of allowed range from 1940-01-01 to 2026-11-29")).toBe('2026-11-29')
+    expect(parseAllowedRangeEnd('Cannot initialize WeatherVariable')).toBeNull()
+    expect(archiveEndFromProbe(refusal)).toBe('2026-11-29')
+  })
+
+  it('takes the last day with a value of a normal answer', () => {
+    expect(archiveEndFromProbe(answer)).toBe('2026-11-29')
+    expect(archiveEndFromProbe(JSON.stringify([JSON.parse(answer)]))).toBe('2026-11-29')
+  })
+
+  it('knows nothing from junk, an all-null answer or another error', () => {
+    expect(archiveEndFromProbe('<html>502</html>')).toBeNull()
+    expect(archiveEndFromProbe(JSON.stringify({ daily: { time: ['2026-11-28'], temperature_2m_mean: [null] } }))).toBeNull()
+    expect(archiveEndFromProbe(JSON.stringify({ error: true, reason: 'overloaded' }))).toBeNull()
+  })
+
+  it('probes through the given fetch and rejects without an answer', async () => {
+    const ok = vi.fn(async () => new Response(refusal, { status: 400 }))
+    await expect(probeArchiveLastDay(undefined, { fetchFn: ok, today: new Date(2026, 11, 6) })).resolves.toBe('2026-11-29')
+    expect(ok).toHaveBeenCalledTimes(1)
+    const offline = vi.fn(async () => {
+      throw new TypeError('Failed to fetch')
+    })
+    await expect(probeArchiveLastDay(undefined, { fetchFn: offline })).rejects.toThrow('Failed to fetch')
+    const junk = vi.fn(async () => new Response('<html></html>', { status: 502 }))
+    await expect(probeArchiveLastDay(undefined, { fetchFn: junk })).rejects.toThrow('HTTP 502')
+  })
+
+  it('splits gaps at the archive end', () => {
+    const r = splitGapsAt(
+      [
+        { first: '2026-10-01', last: '2026-10-03' },
+        { first: '2026-11-25', last: '2026-12-05' },
+        { first: '2026-12-10', last: '2026-12-11' },
+      ],
+      '2026-11-29',
+    )
+    expect(r.now).toEqual([
+      { first: '2026-10-01', last: '2026-10-03' },
+      { first: '2026-11-25', last: '2026-11-29' },
+    ])
+    expect(r.later).toEqual([
+      { first: '2026-11-30', last: '2026-12-05' },
+      { first: '2026-12-10', last: '2026-12-11' },
+    ])
+    expect(splitGapsAt([{ first: '2026-12-31', last: '2027-01-02' }], '2026-12-31').later).toEqual([
+      { first: '2027-01-01', last: '2027-01-02' },
+    ])
+  })
+
+  it('splits gaps at the archive end: boundary cases', () => {
+    const last = '2026-11-29'
+    // Nothing to split.
+    expect(splitGapsAt([], last)).toEqual({ now: [], later: [] })
+    // Ends exactly on the archive day: all of it now.
+    expect(splitGapsAt([{ first: '2026-11-20', last }], last)).toEqual({
+      now: [{ first: '2026-11-20', last }],
+      later: [],
+    })
+    // Starts the day after: all of it later.
+    expect(splitGapsAt([{ first: '2026-11-30', last: '2026-12-02' }], last)).toEqual({
+      now: [],
+      later: [{ first: '2026-11-30', last: '2026-12-02' }],
+    })
+    // Single days on either side, and on the archive day itself.
+    expect(splitGapsAt([{ first: last, last }], last)).toEqual({ now: [{ first: last, last }], later: [] })
+    expect(splitGapsAt([{ first: '2026-11-30', last: '2026-11-30' }], last)).toEqual({
+      now: [],
+      later: [{ first: '2026-11-30', last: '2026-11-30' }],
+    })
+    // Starts on the archive day: one day now, the rest later, no overlap.
+    expect(splitGapsAt([{ first: last, last: '2026-12-01' }], last)).toEqual({
+      now: [{ first: last, last }],
+      later: [{ first: '2026-11-30', last: '2026-12-01' }],
+    })
+    // Ends the day after: the later part is that single day.
+    expect(splitGapsAt([{ first: '2026-11-28', last: '2026-11-30' }], last)).toEqual({
+      now: [{ first: '2026-11-28', last }],
+      later: [{ first: '2026-11-30', last: '2026-11-30' }],
+    })
+    // Across a month end and over the DST change (Kyiv, 25.10.2026).
+    expect(splitGapsAt([{ first: '2026-10-20', last: '2026-11-03' }], '2026-10-31').later).toEqual([
+      { first: '2026-11-01', last: '2026-11-03' },
+    ])
+    expect(splitGapsAt([{ first: '2026-10-20', last: '2026-10-28' }], '2026-10-24').later).toEqual([
+      { first: '2026-10-25', last: '2026-10-28' },
+    ])
+    expect(splitGapsAt([{ first: '2026-10-20', last: '2026-10-28' }], '2026-10-25').later).toEqual([
+      { first: '2026-10-26', last: '2026-10-28' },
+    ])
+    expect(splitGapsAt([{ first: '2026-03-25', last: '2026-04-02' }], '2026-03-29').later).toEqual([
+      { first: '2026-03-30', last: '2026-04-02' },
+    ])
+  })
+
+  it('recognises an error saved instead of weather', () => {
+    expect(weatherFileProblem(JSON.stringify({ error: true, reason: "Parameter 'end_date' is out of range" }))).toEqual({
+      kind: 'reason',
+      reason: "Parameter 'end_date' is out of range",
+    })
+    expect(weatherFileProblem(String.fromCharCode(0xfeff) + '<!DOCTYPE html><html><body>502 Bad Gateway</body></html>')).toEqual({ kind: 'error' })
+    expect(weatherFileProblem('{"error":true}')).toEqual({ kind: 'error' })
+    expect(weatherFileProblem('latitude,longitude\n1,2')).toBeNull()
+    expect(weatherFileProblem('{"latitude":1}')).toBeNull()
   })
 })

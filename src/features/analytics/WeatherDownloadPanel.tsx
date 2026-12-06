@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Alert,
@@ -42,6 +42,9 @@ import {
   parseOpenMeteoJson,
   parseWeatherFile,
   planRequests,
+  probeArchiveLastDay,
+  splitGapsAt,
+  weatherFileProblem,
   type ParsedLocation,
   type WeatherRequest,
 } from '@/domain/weather/openMeteo'
@@ -91,6 +94,8 @@ export function WeatherDownloadPanel({ branchId, points }: { branchId: number; p
   const [error, setError] = useState<string | null>(null)
   const [showLinks, setShowLinks] = useState(false)
   const [uploads, setUploads] = useState<Upload[]>([])
+  /** Clears the file input, so the same file can be chosen again. */
+  const resetFiles = useRef<() => void>(null)
 
   const plan = useQuery({
     queryKey: ['weather-plan', branchId, from, to, points.map((p) => p.id).join(',')],
@@ -119,9 +124,32 @@ export function WeatherDownloadPanel({ branchId, points }: { branchId: number; p
     const byId = new Map((plan.data?.points ?? []).map((p) => [p.point_id, p]))
     return points.map((p) => byId.get(p.id) ?? { point_id: p.id, daily: [], hourly: [] })
   }, [plan.data, points])
-  const requests = useMemo(() => planRequests(gaps, archiveLastDay()), [gaps])
+  // The last day the Open-Meteo archive really has, asked from the browser
+  // once on mount and on «Перевірити». An offline server fails it quietly
+  // into the fixed estimate (archiveLastDay).
+  const probePoint = points[0] ? { lat: points[0].latitude, lon: points[0].longitude } : undefined
+  const probe = useQuery({
+    queryKey: ['open-meteo-archive-end'],
+    queryFn: () => probeArchiveLastDay(probePoint),
+    retry: false,
+    staleTime: 60 * 60_000,
+    refetchOnWindowFocus: false,
+  })
+  // The mount probe fails on every visit to an offline server: its fallback
+  // reads neutral. Only a «Перевірити» the user asked for may warn.
+  const [probeAsked, setProbeAsked] = useState(false)
+  const lastDay = probe.data ?? archiveLastDay()
+  const requests = useMemo(() => planRequests(gaps, lastDay), [gaps, lastDay])
   const coords = points.map((p) => ({ lat: p.latitude, lon: p.longitude }))
   const missingTotal = gaps.reduce((s, g) => s + days(g.daily) + days(g.hourly), 0)
+
+  /** «Перевірити»: the plan from our server and the archive's real end. */
+  const check = () => {
+    refresh()
+    setProbeAsked(true)
+    void probe.refetch()
+  }
+  const checking = plan.isFetching || probe.isFetching
 
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ['weather-plan'] })
@@ -235,10 +263,15 @@ export function WeatherDownloadPanel({ branchId, points }: { branchId: number; p
 
   const onFiles = async (files: File[]) => {
     setError(null)
+    // Reset right away: picking the same file again must fire onChange again.
+    resetFiles.current?.()
     const next: Upload[] = []
+    const problems: string[] = []
     for (const f of files) {
+      let text = ''
       try {
-        const locations = parseWeatherFile(await f.text())
+        text = await f.text()
+        const locations = parseWeatherFile(text)
         const idx = matchLocations(
           locations.map((l) => ({ lat: l.latitude, lon: l.longitude })),
           coords,
@@ -246,9 +279,18 @@ export function WeatherDownloadPanel({ branchId, points }: { branchId: number; p
         )
         next.push({ file: f.name, locations, target: idx.map((i) => (i == null ? null : points[i].id)) })
       } catch (e) {
-        setError(`${f.name}: ${(e as Error).message}`)
+        // A saved Open-Meteo refusal or HTML page says more than "not a CSV".
+        const problem = weatherFileProblem(text)
+        const why =
+          problem?.kind === 'reason'
+            ? `Open-Meteo: ${problem.reason}`
+            : problem?.kind === 'error'
+              ? t('weatherFileIsError')
+              : (e as Error).message
+        problems.push(`${f.name}: ${why}`)
       }
     }
+    if (problems.length) setError(problems.join('\n'))
     setUploads((u) => [...u, ...next])
   }
 
@@ -310,7 +352,13 @@ export function WeatherDownloadPanel({ branchId, points }: { branchId: number; p
               }}
             />
           )}
-          <Button size="xs" variant="default" leftSection={<IconRefresh size={14} />} onClick={refresh}>
+          <Button
+            size="xs"
+            variant="default"
+            leftSection={<IconRefresh size={14} />}
+            onClick={check}
+            loading={checking}
+          >
             {t('weatherCheck')}
           </Button>
         </Group>
@@ -330,16 +378,41 @@ export function WeatherDownloadPanel({ branchId, points }: { branchId: number; p
             <Table.Tbody>
               {points.map((p, i) => {
                 const g = gaps[i]
-                const cell = (r: DateRange[]) =>
-                  r.length === 0 ? (
-                    <Badge size="sm" color="teal" variant="light">
-                      0
-                    </Badge>
-                  ) : (
-                    <Text size="xs" ff="monospace" title={r.map((x) => `${x.first}…${x.last}`).join('\n')}>
-                      {days(r)} ({r.length === 1 ? `${r[0].first} … ${r[0].last}` : `${r.length} ×`})
-                    </Text>
+                const span = (r: DateRange[]) =>
+                  r.length === 1 ? `${r[0].first} … ${r[0].last}` : `${r.length} ×`
+                const cell = (r: DateRange[]) => {
+                  if (r.length === 0) {
+                    return (
+                      <Badge size="sm" color="teal" variant="light">
+                        0
+                      </Badge>
+                    )
+                  }
+                  const { now, later } = splitGapsAt(r, lastDay)
+                  return (
+                    <Stack gap={0} title={r.map((x) => `${x.first}…${x.last}`).join('\n')}>
+                      {now.length > 0 && (
+                        <Text size="xs">
+                          {t('weatherGapNow')}:{' '}
+                          <Text span size="xs" ff="monospace" fw={600}>
+                            {days(now)}
+                          </Text>{' '}
+                          <Text span size="xs" ff="monospace" c="dimmed">
+                            ({span(now)})
+                          </Text>
+                        </Text>
+                      )}
+                      {later.length > 0 && (
+                        <Text size="xs" c="dimmed">
+                          {t('weatherGapLater')}:{' '}
+                          <Text span size="xs" ff="monospace">
+                            {days(later)}
+                          </Text>
+                        </Text>
+                      )}
+                    </Stack>
                   )
+                }
                 return (
                   <Table.Tr key={p.id}>
                     <Table.Td>
@@ -365,9 +438,16 @@ export function WeatherDownloadPanel({ branchId, points }: { branchId: number; p
           </Text>
         ) : (
           <Text size="xs" c="dimmed">
-            {requests.length} {t('weatherRequests')} · {t('weatherLagNote')}
+            {requests.length} {t('weatherRequests')}
           </Text>
         )}
+        <Text size="xs" c={probeAsked && probe.isError && !probe.isFetching ? 'orange' : 'dimmed'}>
+          {probe.isFetching && !probe.data
+            ? t('weatherArchiveProbing')
+            : probe.data
+              ? `${t('weatherArchiveUntil').replace('{date}', probe.data)} · ${t('weatherArchiveLaterNote')}`
+              : t('weatherArchiveProbeFailed')}
+        </Text>
 
         {error && (
           <Alert color="red" variant="light" icon={<IconAlertTriangle size={16} />}>
@@ -395,11 +475,13 @@ export function WeatherDownloadPanel({ branchId, points }: { branchId: number; p
             variant="light"
             leftSection={<IconLink size={16} />}
             onClick={() => setShowLinks((s) => !s)}
-            disabled={requests.length === 0}
           >
             {t('weatherOffline')}
           </Button>
-          <FileButton onChange={(f) => void onFiles(f)} accept=".csv,.json,text/csv,application/json" multiple>
+          <FileButton
+            resetRef={resetFiles}
+            onChange={(f) => void onFiles(f)}
+            accept=".csv,.json,text/csv,application/json" multiple>
             {(props) => (
               <Button size="sm" variant="light" leftSection={<IconUpload size={16} />} {...props}>
                 {t('weatherUploadFiles')}
@@ -408,6 +490,16 @@ export function WeatherDownloadPanel({ branchId, points }: { branchId: number; p
           </FileButton>
         </Group>
 
+        {showLinks && requests.length === 0 && (
+          <Paper withBorder radius="sm" p="sm" bg="var(--hlv-surface-2, transparent)">
+            <Group justify="space-between" align="center" wrap="nowrap" gap="xs">
+              <Text size="xs" c="teal">
+                {t('weatherAllAvailable')}
+              </Text>
+              <CloseButton size="sm" onClick={() => setShowLinks(false)} aria-label={t('close')} />
+            </Group>
+          </Paper>
+        )}
         {showLinks && requests.length > 0 && (
           <Paper withBorder radius="sm" p="sm" bg="var(--hlv-surface-2, transparent)">
             <Group justify="space-between" align="flex-start" wrap="nowrap" gap="xs" mb="xs">

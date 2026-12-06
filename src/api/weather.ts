@@ -132,6 +132,19 @@ export interface WeatherAuto {
   error: string | null
   /** "daily / hourly" rows the last run wrote. */
   result: string | null
+  /** Next daily run; null only when auto is off (it stays set while a run
+   *  is going). Naive
+   *  Europe/Kyiv local ISO ("2026-12-07T12:00:00"). Optional for older servers. */
+  next_run_at?: string | null
+  /** Retry after a failed scheduled attempt: set only when auto is on,
+   *  nothing runs, 0 < failed_attempts < 3 and it comes before the next
+   *  slot. Same format as next_run_at. */
+  next_retry_at?: string | null
+  /** What started the current/last run. */
+  trigger?: 'auto' | 'manual'
+  /** Failed scheduled attempts in the current daily cycle, 0..3; manual
+   *  runs leave it alone. */
+  failed_attempts?: number
 }
 
 export const weatherAutoApi = {
