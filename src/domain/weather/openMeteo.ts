@@ -29,6 +29,9 @@ export const MERGE_GAP_DAYS = 30
  * The reanalysis is published with a delay of several days and the archive
  * API refuses an end date past what it has, so requests stop this many days
  * before today. Later runs pick the rest up from the plan.
+ *
+ * Must match backend `ARCHIVE_LAG_DAYS` in backend/db/dao/weather_dao.py:
+ * the browser and the server write the archive up to the same day.
  */
 export const ARCHIVE_LAG_DAYS = 7
 /** A returned grid cell further than this from the point means a wrong file. */
@@ -80,6 +83,18 @@ export function archiveLastDay(today = new Date()): string {
   const d = new Date(today)
   d.setDate(d.getDate() - ARCHIVE_LAG_DAYS)
   return isoDay(d)
+}
+
+/**
+ * The last day the browser may request from the archive: the probed end, but
+ * never past archiveLastDay. The archive API answers up to yesterday, yet its
+ * recent days are preliminary (ECMWF IFS, not ERA5 reanalysis, which lags
+ * ~5 days); written as source='archive' they would freeze in our DB. The
+ * fixed lag is the one the server uses. No probe = the fixed lag alone.
+ */
+export function archiveRequestLastDay(probed: string | undefined, today = new Date()): string {
+  const cap = archiveLastDay(today)
+  return probed && probed < cap ? probed : cap
 }
 
 export function archiveUrl(points: LatLon[], kind: WeatherKind, start: string, end: string, format: 'json' | 'csv'): string {

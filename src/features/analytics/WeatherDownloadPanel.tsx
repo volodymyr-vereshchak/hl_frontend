@@ -34,7 +34,7 @@ import {
   type WeatherSource,
 } from '@/api/weather'
 import {
-  archiveLastDay,
+  archiveRequestLastDay,
   archiveUrl,
   forecastUrl,
   matchLocations,
@@ -138,7 +138,10 @@ export function WeatherDownloadPanel({ branchId, points }: { branchId: number; p
   // The mount probe fails on every visit to an offline server: its fallback
   // reads neutral. Only a «Перевірити» the user asked for may warn.
   const [probeAsked, setProbeAsked] = useState(false)
-  const lastDay = probe.data ?? archiveLastDay()
+  // Requests and the «now / later» split stop at the capped bound: days the
+  // probe reports past it are preliminary and must not be written as archive.
+  const lastDay = archiveRequestLastDay(probe.data)
+  const preliminary = probe.data != null && probe.data > lastDay
   const requests = useMemo(() => planRequests(gaps, lastDay), [gaps, lastDay])
   const coords = points.map((p) => ({ lat: p.latitude, lon: p.longitude }))
   const missingTotal = gaps.reduce((s, g) => s + days(g.daily) + days(g.hourly), 0)
@@ -445,7 +448,9 @@ export function WeatherDownloadPanel({ branchId, points }: { branchId: number; p
           {probe.isFetching && !probe.data
             ? t('weatherArchiveProbing')
             : probe.data
-              ? `${t('weatherArchiveUntil').replace('{date}', probe.data)} · ${t('weatherArchiveLaterNote')}`
+              ? `${t('weatherArchiveUntil').replace('{date}', probe.data)}${
+                  preliminary ? ` · ${t('weatherArchivePreliminary').replace('{date}', lastDay)}` : ''
+                } · ${t('weatherArchiveLaterNote')}`
               : t('weatherArchiveProbeFailed')}
         </Text>
 

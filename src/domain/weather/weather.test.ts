@@ -4,6 +4,7 @@ import {
   archiveEndFromProbe,
   archiveLastDay,
   archiveProbeUrl,
+  archiveRequestLastDay,
   parseAllowedRangeEnd,
   probeArchiveLastDay,
   splitGapsAt,
@@ -110,6 +111,25 @@ describe('requests and matching', () => {
 
   it('stops a week short of today', () => {
     expect(archiveLastDay(new Date(2026, 10, 8))).toBe('2026-11-01')
+  })
+
+  it('requests the archive up to min(probe, today - 7)', () => {
+    const today = new Date(2026, 11, 10)
+    // Probe says yesterday: those days are preliminary, the fixed lag wins.
+    expect(archiveRequestLastDay('2026-12-09', today)).toBe('2026-12-03')
+    // The archive lags more than usual: the probe wins.
+    expect(archiveRequestLastDay('2026-11-28', today)).toBe('2026-11-28')
+    expect(archiveRequestLastDay('2026-12-03', today)).toBe('2026-12-03')
+    // No probe (offline): the fixed lag alone.
+    expect(archiveRequestLastDay(undefined, today)).toBe('2026-12-03')
+  })
+
+  it('caps the archive request across a year boundary and ignores an empty probe', () => {
+    const today = new Date(2027, 0, 3)
+    expect(archiveRequestLastDay('2027-01-02', today)).toBe('2026-12-27')
+    expect(archiveRequestLastDay('2026-12-20', today)).toBe('2026-12-20')
+    // An empty string is no probe: the fixed lag, not '' (which sorts first).
+    expect(archiveRequestLastDay('', today)).toBe('2026-12-27')
   })
 
   it('asks only for the points with a gap, cut by calendar year, clipped to the archive end', () => {
