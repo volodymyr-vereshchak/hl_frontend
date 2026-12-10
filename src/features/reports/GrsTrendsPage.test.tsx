@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LanguageProvider } from '@/locales/LanguageContext'
 import { calculateTrendPercentages, shareKey } from '@/domain/grsTrends'
+import { ApiError } from '@/lib/apiClient'
 import { useSelectionStore } from '@/store/selectionStore'
 import { GrsTrendsPage } from './GrsTrendsPage'
 
@@ -14,17 +15,18 @@ import { GrsTrendsPage } from './GrsTrendsPage'
  * shown without it — never silently.
  */
 
+const BASE_LINES = [
+  { id: 1, name: 'ГРС Перша', kind: 'physical', include_in_trends: true },
+  { id: 2, name: 'Кільце', kind: 'virtual', include_in_trends: true },
+  { id: 3, name: 'ГРС ДПД', kind: 'dpd', include_in_trends: true },
+  { id: 4, name: 'Не в трендах', kind: 'physical', include_in_trends: false },
+]
+// A test may add lines; the reference stays stable between renders.
+const branch = vi.hoisted(() => ({ lines: [] as unknown[] }))
 vi.mock('./useBranchLines', () => ({
   useBranches: () => ({ data: [{ id: 9, name: 'Запорізька філія' }] }),
   useEnsureValidBranch: () => undefined,
-  useBranchLines: () => ({
-    data: [
-      { id: 1, name: 'ГРС Перша', kind: 'physical', include_in_trends: true },
-      { id: 2, name: 'Кільце', kind: 'virtual', include_in_trends: true },
-      { id: 3, name: 'ГРС ДПД', kind: 'dpd', include_in_trends: true },
-      { id: 4, name: 'Не в трендах', kind: 'physical', include_in_trends: false },
-    ],
-  }),
+  useBranchLines: () => ({ data: branch.lines }),
 }))
 
 const archive = vi.hoisted(() => ({
@@ -46,9 +48,9 @@ vi.mock('@/domain/enterpriseVolumes', async (importOriginal) => ({
   getEnterpriseFetchFn: () => enterprise.fetch,
 }))
 // No real pauses between attempts in a test.
-vi.mock('./enterpriseRetry', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./enterpriseRetry')>()),
-  ENTERPRISE_RETRY_PAUSES_MS: [0, 0],
+vi.mock('./fetchRetry', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./fetchRetry')>()),
+  RETRY_PAUSES_MS: [0, 0],
 }))
 // Mantine's date popover is not what is under test: a button stands in for
 // the picker and moves the period to January 2025.
@@ -92,6 +94,7 @@ beforeEach(() => {
   localStorage.clear()
   localStorage.setItem('hlviewer-language', 'uk')
   useSelectionStore.setState({ branchId: 9 })
+  branch.lines = BASE_LINES
   archive.phys.mockResolvedValue(rowsOf(1))
   archive.virt.mockResolvedValue(rowsOf(2))
   archive.dpd.mockResolvedValue(rowsOf(3))
@@ -121,8 +124,8 @@ async function runWithIndustry(user: ReturnType<typeof userEvent.setup>) {
   await waitFor(() => expect(screen.getByRole('button', { name: 'Excel' })).toBeEnabled())
 }
 
-/** Line 1's share per day, as exported. */
-async function exportedShares(user: ReturnType<typeof userEvent.setup>) {
+/** The exported sheet: header and body rows. */
+async function exportedSheet(user: ReturnType<typeof userEvent.setup>) {
   xlsx.writeSheet.mockClear()
   await user.click(screen.getByRole('button', { name: 'Excel' }))
   const [, , [header, ...body]] = xlsx.writeSheet.mock.calls[0] as [
@@ -130,7 +133,13 @@ async function exportedShares(user: ReturnType<typeof userEvent.setup>) {
     string,
     (string | number)[][],
   ]
-  const col = header.indexOf('ГРС Перша, %')
+  return { header, body }
+}
+
+/** A line's share per day, as exported (line 1 by default). */
+async function exportedShares(user: ReturnType<typeof userEvent.setup>, line = 'ГРС Перша') {
+  const { header, body } = await exportedSheet(user)
+  const col = header.indexOf(`${line}, %`)
   return body.map((r) => Math.round(Number(r[col]) * 100) / 100)
 }
 
@@ -292,4 +301,214 @@ describe('GrsTrendsPage — industry', () => {
     // One attempt only: an abort is not a failure worth retrying.
     expect(enterprise.fetch).toHaveBeenCalledTimes(1)
   })
+})
+
+describe('GrsTrendsPage — archives', () => {
+  const ARCHIVE_WARNING = /не завантажився/
+
+  async function runPlain(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(screen.getByRole('button', { name: 'Завантажити дані' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Excel' })).toBeEnabled())
+  }
+
+  it('a kind failing every attempt: trends from the rest, a warning naming the archive and its lines', async () => {
+    // A trailing period must not produce «..».
+    archive.dpd.mockRejectedValue(new Error('Таймаут.'))
+    const user = userEvent.setup()
+    renderPage()
+    await runPlain(user)
+
+    expect(archive.dpd).toHaveBeenCalledTimes(3)
+    expect(archive.phys).toHaveBeenCalledTimes(1)
+    expect(archive.virt).toHaveBeenCalledTimes(1)
+    expect(await screen.findByText('Архів ліній ДПД не завантажився: Таймаут.')).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'На графіку немає ліній: ГРС ДПД. Їх не враховано й у медіані, коридорі та лічильнику «поза коридором».',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Повторити' })).toBeInTheDocument()
+
+    const { header } = await exportedSheet(user)
+    expect(header).toContain('ГРС Перша, %')
+    expect(header).toContain('Кільце, %')
+    expect(header).not.toContain('ГРС ДПД, %')
+  })
+
+  it('a kind failing once then loading: no warning, every line present', async () => {
+    archive.dpd.mockRejectedValueOnce(new Error('обрив')).mockResolvedValueOnce(rowsOf(3))
+    const user = userEvent.setup()
+    renderPage()
+    await runPlain(user)
+
+    expect(archive.dpd).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText(ARCHIVE_WARNING)).toBeNull()
+    const { header } = await exportedSheet(user)
+    expect(header).toEqual(expect.arrayContaining(['ГРС Перша, %', 'Кільце, %', 'ГРС ДПД, %']))
+  })
+
+  it('while a kind retries, the progress names its archive and attempt', async () => {
+    let finish!: (v: ReturnType<typeof rowsOf>) => void
+    archive.dpd
+      .mockRejectedValueOnce(new Error('обрив'))
+      .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(screen.getByRole('button', { name: 'Завантажити дані' }))
+
+    expect(await screen.findByText('Архів ліній ДПД: спроба 2 з 3')).toBeInTheDocument()
+    await act(async () => finish(rowsOf(3)))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Excel' })).toBeEnabled())
+    expect(screen.queryByText(ARCHIVE_WARNING)).toBeNull()
+  })
+
+  it('«Повторити» refetches only the failed kind and brings its lines back', async () => {
+    archive.dpd.mockRejectedValue(new Error('Таймаут'))
+    const user = userEvent.setup()
+    renderPage()
+    await runPlain(user)
+    await screen.findByText(ARCHIVE_WARNING)
+
+    archive.dpd.mockReset().mockResolvedValue(rowsOf(3))
+    await user.click(screen.getByRole('button', { name: 'Повторити' }))
+    await waitFor(() => expect(screen.queryByText(ARCHIVE_WARNING)).toBeNull())
+    expect(screen.queryByText(/На графіку немає ліній/)).toBeNull()
+
+    expect(archive.dpd).toHaveBeenCalledTimes(1)
+    expect(archive.phys).toHaveBeenCalledTimes(1)
+    expect(archive.virt).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Excel' })).toBeEnabled())
+    const { header } = await exportedSheet(user)
+    expect(header).toEqual(expect.arrayContaining(['ГРС Перша, %', 'Кільце, %', 'ГРС ДПД, %']))
+    // The retry merged the new rows with the ones already there: same shares
+    // as a clean run of all three kinds.
+    expect(await exportedShares(user)).toEqual(GROSS)
+  })
+
+  it('every kind failing: the error instead of trends', async () => {
+    archive.phys.mockRejectedValue(new Error('Сервер недоступний'))
+    archive.virt.mockRejectedValue(new Error('Сервер недоступний'))
+    archive.dpd.mockRejectedValue(new Error('Сервер недоступний'))
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(screen.getByRole('button', { name: 'Завантажити дані' }))
+
+    // Every failed archive is named in the error.
+    expect(
+      await screen.findByText(
+        'Архів фізичних ліній не завантажився: Сервер недоступний. ' +
+          'Архів віртуальних ліній не завантажився: Сервер недоступний. ' +
+          'Архів ліній ДПД не завантажився: Сервер недоступний.',
+      ),
+    ).toBeInTheDocument()
+    expect(archive.phys).toHaveBeenCalledTimes(3)
+    expect(screen.getByRole('button', { name: 'Excel' })).toBeDisabled()
+    // The error replaces the trends; there is no partial-load warning.
+    expect(screen.queryByText(/На графіку немає ліній/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Повторити' })).toBeNull()
+  })
+
+  it('more than five missing lines: the first five by name, then «і ще N»', async () => {
+    const extra = [10, 11, 12, 13, 14, 15, 16].map((id) => ({
+      id,
+      name: `ДПД ${id}`,
+      kind: 'dpd',
+      include_in_trends: true,
+    }))
+    branch.lines = [...BASE_LINES, ...extra]
+    archive.dpd.mockRejectedValue(new Error('Таймаут'))
+    const user = userEvent.setup()
+    renderPage()
+    await runPlain(user)
+
+    // 8 DPD lines: ГРС ДПД + ДПД 10…16.
+    expect(
+      await screen.findByText(
+        /^На графіку немає ліній: ГРС ДПД, ДПД 10, ДПД 11, ДПД 12, ДПД 13 і ще 3\./,
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it('a retry that fails again keeps the warning with the new reason and the rows as they were', async () => {
+    archive.dpd.mockRejectedValue(new Error('Таймаут'))
+    const user = userEvent.setup()
+    renderPage()
+    await runPlain(user)
+    await screen.findByText('Архів ліній ДПД не завантажився: Таймаут.')
+    const before = await exportedSheet(user)
+
+    archive.dpd.mockReset().mockRejectedValue(new Error('Немає зв’язку'))
+    await user.click(screen.getByRole('button', { name: 'Повторити' }))
+    expect(
+      await screen.findByText('Архів ліній ДПД не завантажився: Немає зв’язку.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/Таймаут/)).toBeNull()
+    expect(archive.dpd).toHaveBeenCalledTimes(3)
+    expect(archive.phys).toHaveBeenCalledTimes(1)
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Excel' })).toBeEnabled())
+    expect(await exportedSheet(user)).toEqual(before)
+  })
+
+  it('no trend lines left: only that error, the previous run is cleared', async () => {
+    archive.dpd.mockRejectedValue(new Error('Таймаут'))
+    const user = userEvent.setup()
+    renderPage()
+    await runPlain(user)
+    await screen.findByText(ARCHIVE_WARNING)
+
+    branch.lines = []
+    // Any state change re-renders the page with the new (empty) line list.
+    await user.click(screen.getByRole('button', { name: 'інший період' }))
+    await user.click(screen.getByRole('button', { name: 'Завантажити дані' }))
+
+    expect(
+      await screen.findByText('Немає ліній з позначкою «у тренди» для цієї філії'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(ARCHIVE_WARNING)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Повторити' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Excel' })).toBeDisabled()
+    expect(archive.phys).toHaveBeenCalledTimes(1)
+  })
+
+  it('a 4xx is not retried', async () => {
+    archive.dpd.mockRejectedValue(new ApiError('Невірний період', 400))
+    const user = userEvent.setup()
+    renderPage()
+    await runPlain(user)
+
+    expect(archive.dpd).toHaveBeenCalledTimes(1)
+    expect(await screen.findByText('Архів ліній ДПД не завантажився: Невірний період.')).toBeInTheDocument()
+  })
+
+  it('with industry on, a partial failure still fetches it; after «Повторити» it covers the new lines', async () => {
+    // 20 m³ of industry on line 3, the one whose archive fails at first.
+    const dpdIndustry = [{ line_id: 3, period: '2026-11-01', total_volume: 20 }]
+    const rows = [1, 2, 3].flatMap(rowsOf)
+    const share3 = (records: typeof dpdIndustry) =>
+      calculateTrendPercentages(rows, records, 'daily').map(
+        (p) => Math.round(Number(p[shareKey(3)]) * 100) / 100,
+      )
+    expect(share3(dpdIndustry)).not.toEqual(share3([]))
+
+    archive.dpd.mockRejectedValue(new Error('Таймаут'))
+    enterprise.fetch.mockResolvedValue(dpdIndustry)
+    const user = userEvent.setup()
+    renderPage()
+    await runWithIndustry(user)
+    await screen.findByText(ARCHIVE_WARNING)
+    expect(enterprise.fetch).toHaveBeenCalledTimes(1)
+    expect(enterprise.fetch.mock.calls[0][0]).toEqual([1, 2, 3])
+
+    archive.dpd.mockReset().mockResolvedValue(rowsOf(3))
+    await user.click(screen.getByRole('button', { name: 'Повторити' }))
+    await waitFor(() => expect(screen.queryByText(ARCHIVE_WARNING)).toBeNull())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Excel' })).toBeEnabled())
+
+    // The run already asked the industry for line 3: it is subtracted now
+    // without a second industry poll.
+    expect(enterprise.fetch).toHaveBeenCalledTimes(1)
+    expect(await exportedShares(user, 'ГРС ДПД')).toEqual(share3(dpdIndustry))
+  })
+
 })

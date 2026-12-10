@@ -47,7 +47,7 @@ import { useSelectionStore } from '@/store/selectionStore'
 import { PeriodPicker } from '@/features/archive/PeriodPicker'
 import { TimeAxisTick, timeAxisHeight } from '@/features/archive/TimeAxisTick'
 import { ChartLinePicker } from './ChartLinePicker'
-import { ENTERPRISE_RETRY_PAUSES_MS, withRetries } from './enterpriseRetry'
+import { RETRY_PAUSES_MS, withRetries } from './fetchRetry'
 import { pollPhaseLabel } from './pollPhase'
 import { ReportShell } from './ReportShell'
 import { useBranchLines, type ReportLine } from './useBranchLines'
@@ -66,6 +66,40 @@ interface RunInput {
   to: string
   lines: ReportLine[]
 }
+
+type ArchiveKind = ReportLine['kind']
+const ARCHIVE_KINDS: readonly ArchiveKind[] = ['physical', 'virtual', 'dpd']
+const ARCHIVE_LABEL_KEY = {
+  physical: 'trendArchivePhysical',
+  virtual: 'trendArchiveVirtual',
+  dpd: 'trendArchiveDpd',
+} as const satisfies Record<ArchiveKind, string>
+
+/** An archive kind that did not load after every attempt. */
+interface ArchiveFailure {
+  kind: ArchiveKind
+  /** Server message, trailing period stripped (the alert adds its own). */
+  reason: string
+}
+
+/** Missing lines named in the alert before the rest collapse into «і ще N». */
+const MISSING_LINES_SHOWN = 5
+
+/** Archive rows of one line kind for the window of a run. */
+function fetchArchive(
+  kind: ArchiveKind,
+  ids: number[],
+  { type, from, to }: Pick<RunInput, 'type' | 'from' | 'to'>,
+): Promise<ArchiveRow[]> {
+  const win = type === 'hourly' ? commercialHourlyRange(from, to) : { from, to }
+  const api =
+    kind === 'virtual' ? archiveDataVirtualApi : kind === 'dpd' ? dpdLineApi : archiveDataApi
+  return type === 'daily'
+    ? api.getDailyData(ids, win.from, win.to)
+    : api.getHourlyData(ids, win.from, win.to)
+}
+
+const reasonOf = (e: unknown) => ((e as Error)?.message || String(e)).trim().replace(/\.+$/, '')
 
 /** Reports open on the current month: 1st → today. */
 function defaultRange() {
@@ -94,7 +128,9 @@ export function GrsTrendsPage() {
   // Why the industry did not load after every attempt; the trends on screen
   // are then the gross ones and the user must be told so.
   const [enterpriseError, setEnterpriseError] = useState<string | null>(null)
-  const [usedLines, setUsedLines] = useState<ReportLine[]>([])
+  // Archive kinds that did not load after every attempt while others did: the
+  // trends on screen then miss those lines, and the user must be told which.
+  const [archiveFailures, setArchiveFailures] = useState<ArchiveFailure[]>([])
   // Which series the user switched off — remembered, like the archive chart.
   const [hidden, setHidden] = useLocalStorage<Record<number, boolean>>({
     sync: false,
@@ -162,7 +198,7 @@ export function GrsTrendsPage() {
             },
             signal,
           ),
-        ENTERPRISE_RETRY_PAUSES_MS,
+        RETRY_PAUSES_MS,
         {
           signal,
           // Called before the pause, so the wait already reads «спроба 2 з 3»
@@ -181,56 +217,104 @@ export function GrsTrendsPage() {
       // Left the page: nobody to warn.
       if (signal?.aborted) return { enterprise: [], error: null, aborted: true }
       // The message is inserted before «. Тренди показано…» — no double period.
-      const reason = ((e as Error)?.message || String(e)).trim().replace(/\.+$/, '')
-      return { enterprise: [], error: reason }
+      return { enterprise: [], error: reasonOf(e) }
     }
   }
 
+  /**
+   * Archive rows of the given kinds for the lines of a run. Each kind is
+   * retried on its own and in parallel with the others; a kind with no lines
+   * is not asked at all. The archive API takes no signal, so an unmount only
+   * stops further attempts and the result is then discarded (`aborted`).
+   */
+  const fetchArchives = async (
+    base: Pick<RunInput, 'lines' | 'from' | 'to' | 'type'>,
+    kinds: readonly ArchiveKind[],
+  ): Promise<{
+    rows: ArchiveRow[]
+    failures: ArchiveFailure[]
+    aborted?: boolean
+  }> => {
+    const signal = abortRef.current?.signal
+    // «Архів ліній ДПД: спроба 2 з 3» per kind that is retrying right now.
+    const attempts = new Map<ArchiveKind, string>()
+    const showProgress = () =>
+      setProgress(attempts.size ? [...attempts.values()].join(' · ') : t('phaseArchives'))
+    showProgress()
+
+    const asked = kinds
+      .map((kind) => ({ kind, ids: base.lines.filter((l) => l.kind === kind).map((l) => l.id) }))
+      .filter((k) => k.ids.length > 0)
+    const settled = await Promise.allSettled(
+      asked.map(({ kind, ids }) =>
+        withRetries(() => fetchArchive(kind, ids, base), RETRY_PAUSES_MS, {
+          signal,
+          onAttempt: (n, total) => {
+            if (n > 1) {
+              attempts.set(
+                kind,
+                t('trendArchiveAttempt')
+                  .replace('{archive}', t(ARCHIVE_LABEL_KEY[kind]))
+                  .replace('{n}', String(n))
+                  .replace('{total}', String(total)),
+              )
+              showProgress()
+            }
+          },
+        }).finally(() => {
+          if (attempts.delete(kind)) showProgress()
+        }),
+      ),
+    )
+    if (signal?.aborted) return { rows: [], failures: [], aborted: true }
+
+    const rows: ArchiveRow[] = []
+    const failures: ArchiveFailure[] = []
+    settled.forEach((r, i) => {
+      if (r.status === 'fulfilled') rows.push(...r.value)
+      else {
+        failures.push({ kind: asked[i].kind, reason: reasonOf(r.reason) })
+      }
+    })
+    return { rows, failures }
+  }
+
+  /** «Архів ліній ДПД не завантажився: <reason>.» */
+  const failureText = (f: ArchiveFailure) =>
+    t('trendArchiveFailed')
+      .replace('{archive}', t(ARCHIVE_LABEL_KEY[f.kind]))
+      .replace('{reason}', f.reason)
+
   const run = async () => {
     if (trendLines.length === 0) {
-      setError('Немає ліній з позначкою «у тренди» для цієї філії')
+      // Nothing from a previous run may stay on screen under this error.
+      setError(t('trendNoLines'))
+      setRaw(null)
+      setArchiveFailures([])
+      setEnterpriseError(null)
       return
     }
     setRunning(true)
     setError(null)
     setEnterpriseError(null)
-    setProgress(t('phaseArchives'))
+    setArchiveFailures([])
     try {
-      const win =
-        periodType === 'hourly' ? commercialHourlyRange(from, to) : { from, to }
-      const phys = trendLines.filter((l) => l.kind === 'physical').map((l) => l.id)
-      const virt = trendLines.filter((l) => l.kind === 'virtual').map((l) => l.id)
-      const dpd = trendLines.filter((l) => l.kind === 'dpd').map((l) => l.id)
-
-      const fetchFor = (ids: number[], kind: ReportLine['kind']): Promise<ArchiveRow[]> => {
-        if (ids.length === 0) return Promise.resolve([])
-        if (kind === 'virtual') {
-          return periodType === 'daily'
-            ? archiveDataVirtualApi.getDailyData(ids, win.from, win.to)
-            : archiveDataVirtualApi.getHourlyData(ids, win.from, win.to)
-        }
-        if (kind === 'dpd') {
-          return periodType === 'daily'
-            ? dpdLineApi.getDailyData(ids, win.from, win.to)
-            : dpdLineApi.getHourlyData(ids, win.from, win.to)
-        }
-        return periodType === 'daily'
-          ? archiveDataApi.getDailyData(ids, win.from, win.to)
-          : archiveDataApi.getHourlyData(ids, win.from, win.to)
+      const target = { type: periodType, from, to, lines: trendLines }
+      const archives = await fetchArchives(target, ARCHIVE_KINDS)
+      if (archives.aborted) return
+      // Nothing arrived and something failed: the cause replaces the trends
+      // (e.g. the backend rejecting an over-long range).
+      // Each failed archive is named, so the user knows which one to chase.
+      if (archives.rows.length === 0 && archives.failures.length > 0) {
+        setError(archives.failures.map(failureText).join(' '))
+        setRaw(null)
+        return
       }
 
-      // Collect failures instead of swallowing them, so an empty result can
-      // report its cause (e.g. the backend rejecting an over-long range).
-      const settled = await Promise.allSettled([
-        fetchFor(phys, 'physical'),
-        fetchFor(virt, 'virtual'),
-        fetchFor(dpd, 'dpd'),
-      ])
-      const rows = settled.flatMap((r) => (r.status === 'fulfilled' ? r.value : []))
-      const failure = settled.find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined
-      if (rows.length === 0 && failure) throw failure.reason
-
-      const base = { rows, enterprise: [] as EnterpriseRows, type: periodType, from, to, lines: trendLines }
+      // Industry for every line of the run, the failed kinds included: its
+      // rows only count where archive rows exist, so a later «Повторити» of
+      // an archive finds them already in place.
+      const base: RunInput = { ...target, rows: archives.rows, enterprise: [] }
       let enterpriseFailure: string | null = null
       if (withEnterprise) {
         const res = await fetchEnterprise(base)
@@ -242,10 +326,32 @@ export function GrsTrendsPage() {
       setProgress(t('phaseCalculating'))
       setRaw(base)
       setEnterpriseError(enterpriseFailure)
-      setUsedLines(trendLines)
+      setArchiveFailures(archives.failures)
     } catch (e) {
       setError((e as Error).message)
       setRaw(null)
+    } finally {
+      setRunning(false)
+      setProgress(null)
+    }
+  }
+
+  /**
+   * Only the archive kinds that failed, for the run on screen; what arrives is
+   * merged into its rows. The industry is not asked again: the run already
+   * fetched it for every line, these included.
+   */
+  const retryArchives = async (base: RunInput, failed: ArchiveFailure[]) => {
+    setRunning(true)
+    try {
+      const res = await fetchArchives(
+        base,
+        failed.map((f) => f.kind),
+      )
+      if (res.aborted) return
+      // Functional: merge into the rows on screen now, not a captured copy.
+      setRaw((prev) => prev && { ...prev, rows: [...prev.rows, ...res.rows] })
+      setArchiveFailures(res.failures)
     } finally {
       setRunning(false)
       setProgress(null)
@@ -259,7 +365,7 @@ export function GrsTrendsPage() {
     try {
       const res = await fetchEnterprise(base)
       if (res.aborted) return
-      setRaw({ ...base, enterprise: res.enterprise })
+      setRaw((prev) => prev && { ...prev, enterprise: res.enterprise })
       setEnterpriseError(res.error)
     } finally {
       setRunning(false)
@@ -291,6 +397,22 @@ export function GrsTrendsPage() {
     [raw, band],
   )
   const dataType = raw?.type ?? periodType
+
+  const failedKinds = useMemo(() => new Set(archiveFailures.map((f) => f.kind)), [archiveFailures])
+  /** Lines of the run whose archive arrived — the ones the chart is about. */
+  const usedLines = useMemo(
+    () => (raw?.lines ?? []).filter((l) => !failedKinds.has(l.kind)),
+    [raw, failedKinds],
+  )
+  const missingLines = useMemo(
+    () => (raw?.lines ?? []).filter((l) => failedKinds.has(l.kind)),
+    [raw, failedKinds],
+  )
+  const missingNames = (() => {
+    const names = missingLines.slice(0, MISSING_LINES_SHOWN).map((l) => l.name).join(', ')
+    const rest = missingLines.length - MISSING_LINES_SHOWN
+    return rest > 0 ? `${names} ${t('trendArchiveMoreLines').replace('{n}', String(rest))}` : names
+  })()
 
   const stats = useMemo(
     () => (data ? trendLineStats(data, usedLines.map((l) => l.id)) : new Map()),
@@ -413,6 +535,38 @@ export function GrsTrendsPage() {
         </>
       }
     >
+      {archiveFailures.length > 0 && raw && (
+        <Alert
+          color="orange"
+          variant="light"
+          icon={<IconAlertTriangle size={16} />}
+          mb="sm"
+        >
+          <Group justify="space-between" wrap="nowrap" gap="sm">
+            <Box>
+              {archiveFailures.map((f) => (
+                <Text size="sm" key={f.kind}>
+                  {failureText(f)}
+                </Text>
+              ))}
+              {missingLines.length > 0 && (
+                <Text size="sm">{t('trendArchiveMissing').replace('{lines}', missingNames)}</Text>
+              )}
+            </Box>
+            <Button
+              size="xs"
+              variant="light"
+              color="orange"
+              leftSection={<IconRefresh size={14} />}
+              disabled={running}
+              onClick={() => void retryArchives(raw, archiveFailures)}
+            >
+              {t('trendRetry')}
+            </Button>
+          </Group>
+        </Alert>
+      )}
+
       {enterpriseError && raw && (
         <Alert
           color="orange"
@@ -427,9 +581,10 @@ export function GrsTrendsPage() {
               variant="light"
               color="orange"
               leftSection={<IconRefresh size={14} />}
+              disabled={running}
               onClick={() => void loadEnterprise(raw)}
             >
-              {t('trendEnterpriseRetry')}
+              {t('trendRetry')}
             </Button>
           </Group>
         </Alert>
