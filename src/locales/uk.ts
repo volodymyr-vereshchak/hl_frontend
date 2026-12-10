@@ -221,6 +221,9 @@ grsTrends: "Тренди ГРС",
   trendMore: "ще",
   trendShareNote: "частка від суми",
   trendOutlierNote: "викид — у суму за період не враховано",
+  trendEnterpriseAttempt: "Промисловість: спроба {n} з {total}",
+  trendEnterpriseFailed: "Промисловість не завантажилась: {reason}. Тренди показано без віднімання промисловості.",
+  trendEnterpriseRetry: "Повторити",
 
   // Analytics → weather
   navAnalytics: "Аналітика",

@@ -79,7 +79,16 @@ function renderPage() {
   )
 }
 
-describe('GrsModelPage', () => {
+/*
+ * Explicit timeout for the whole file. These tests render the real screen on
+ * a 240 KB backend answer: every step (first render, a role query over the
+ * stations/episodes tables, a tab switch) costs 0.2–0.4 s in jsdom, so the
+ * two analysis tests take 1–1.5 s alone and went past the default 5 s once
+ * the full suite loaded every worker. Nothing in them waits on a timer —
+ * `userEvent.setup({ delay: null })` was measured and saved nothing — so the
+ * time is genuine render work, not a hang the timeout would hide.
+ */
+describe('GrsModelPage', { timeout: 20_000 }, () => {
   it('analysis shows one view at a time: chart, stations, episodes', async () => {
     const user = userEvent.setup()
     renderPage()

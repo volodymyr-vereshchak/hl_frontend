@@ -168,6 +168,10 @@ export function breakdownRow(
  * honours it; the plain GET used as the transport fallback ignores the
  * parameter and answers with the whole day, which is bigger but not wrong —
  * callers filter the hours they use anyway.
+ *
+ * `signal` cancels the stream. The plain GET fallback cannot be cancelled
+ * (the API client has no external signal), so it is simply not started once
+ * the signal has fired.
  */
 export function getEnterpriseFetchFn(
   isVirtualLine: boolean,
@@ -179,6 +183,7 @@ export function getEnterpriseFetchFn(
     to: string,
     type: PeriodType,
     onProgress?: (p: { done?: number; total?: number; phase?: string }) => void,
+    signal?: AbortSignal,
   ): Promise<EnterpriseRecord[]> => {
     const params = {
       line_id: lines,
@@ -190,10 +195,11 @@ export function getEnterpriseFetchFn(
       ...(hours?.length && type === 'hourly' ? { hours } : {}),
     }
     try {
-      return await streamEnterpriseVolumes(params, { onProgress })
+      return await streamEnterpriseVolumes(params, { onProgress, signal })
     } catch (err) {
       const e = err as Error & { fallback?: boolean }
       if (!e.fallback) throw e
+      signal?.throwIfAborted()
       return isVirtualLine ? enterpriseApi.getVolumesVirtual(params) : enterpriseApi.getVolumes(params)
     }
   }

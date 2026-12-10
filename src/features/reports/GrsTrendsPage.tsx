@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocalStorage } from '@mantine/hooks'
 import {
+  Alert,
+  Button,
   Paper,
   Text,
   Group,
@@ -20,6 +22,7 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from 'recharts'
+import { IconAlertTriangle, IconRefresh } from '@tabler/icons-react'
 import {
   archiveDataApi,
   archiveDataVirtualApi,
@@ -44,6 +47,7 @@ import { useSelectionStore } from '@/store/selectionStore'
 import { PeriodPicker } from '@/features/archive/PeriodPicker'
 import { TimeAxisTick, timeAxisHeight } from '@/features/archive/TimeAxisTick'
 import { ChartLinePicker } from './ChartLinePicker'
+import { ENTERPRISE_RETRY_PAUSES_MS, withRetries } from './enterpriseRetry'
 import { pollPhaseLabel } from './pollPhase'
 import { ReportShell } from './ReportShell'
 import { useBranchLines, type ReportLine } from './useBranchLines'
@@ -52,6 +56,16 @@ const pad = (n: number) => String(n).padStart(2, '0')
 
 type TrendView = 'flagged' | 'all'
 type EnterpriseRows = Awaited<ReturnType<ReturnType<typeof getEnterpriseFetchFn>>>
+
+/** Fetched input of a run, with what it was fetched for. */
+interface RunInput {
+  rows: ArchiveRow[]
+  enterprise: EnterpriseRows
+  type: PeriodType
+  from: string
+  to: string
+  lines: ReportLine[]
+}
 
 /** Reports open on the current month: 1st → today. */
 function defaultRange() {
@@ -74,10 +88,12 @@ export function GrsTrendsPage() {
   const [periodType, setPeriodType] = useState<PeriodType>('daily')
   const [withEnterprise, setWithEnterprise] = useState(false)
   // Fetched input of the last run: a corridor change recomputes from it
-  // without going back to the server.
-  const [raw, setRaw] = useState<{ rows: ArchiveRow[]; enterprise: EnterpriseRows; type: PeriodType } | null>(
-    null,
-  )
+  // without going back to the server, and the industry switch or «Повторити»
+  // refetch only the industry for it.
+  const [raw, setRaw] = useState<RunInput | null>(null)
+  // Why the industry did not load after every attempt; the trends on screen
+  // are then the gross ones and the user must be told so.
+  const [enterpriseError, setEnterpriseError] = useState<string | null>(null)
   const [usedLines, setUsedLines] = useState<ReportLine[]>([])
   // Which series the user switched off — remembered, like the archive chart.
   const [hidden, setHidden] = useLocalStorage<Record<number, boolean>>({
@@ -99,11 +115,76 @@ export function GrsTrendsPage() {
   const [progress, setProgress] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
+  // Cancels a running industry poll (and its retry pauses) when the page goes
+  // away. Created in the effect, not at render: StrictMode's mount → unmount →
+  // mount would otherwise leave the page holding an already-aborted signal.
+  const abortRef = useRef<AbortController | null>(null)
+  useEffect(() => {
+    const controller = new AbortController()
+    abortRef.current = controller
+    return () => controller.abort()
+  }, [])
+
   // Trends only cover lines explicitly flagged for them.
   const trendLines = useMemo(
     () => (lines ?? []).filter((l) => l.include_in_trends),
     [lines],
   )
+
+  /**
+   * Industry for the given archive rows, retried before giving up. Never
+   * resolves with partial data: the stream rejects on an in-band error or a
+   * broken connection, so `error` set means nothing was subtracted at all.
+   *
+   * Every line id goes, DPD lines included: enterprises can be attached to a
+   * DPD line (Enterprise.dpd_line_id), and line ids of all three kinds come
+   * from one sequence, so a DPD id cannot hit somebody else's physical line.
+   */
+  const fetchEnterprise = async (
+    base: Pick<RunInput, 'lines' | 'from' | 'to' | 'type'>,
+  ): Promise<{ enterprise: EnterpriseRows; error: string | null; aborted?: boolean }> => {
+    const signal = abortRef.current?.signal
+    let attemptLabel = ''
+    try {
+      const enterprise = await withRetries(
+        // Bare commercial days here, NOT the archive window: the enterprise
+        // endpoint does the hourly 07:00→06:00 expansion itself, so an
+        // already-expanded window made it expand twice and miss the range.
+        () =>
+          getEnterpriseFetchFn(true)(
+            base.lines.map((l) => l.id),
+            base.from,
+            base.to,
+            base.type,
+            (pr) => {
+              const phase = pollPhaseLabel(pr, t)
+              setProgress(attemptLabel ? `${attemptLabel} · ${phase}` : phase)
+            },
+            signal,
+          ),
+        ENTERPRISE_RETRY_PAUSES_MS,
+        {
+          signal,
+          // Called before the pause, so the wait already reads «спроба 2 з 3»
+          // rather than the failed attempt's last poll stage.
+          onAttempt: (n, total) => {
+            attemptLabel =
+              n > 1
+                ? t('trendEnterpriseAttempt').replace('{n}', String(n)).replace('{total}', String(total))
+                : ''
+            setProgress(attemptLabel || t('phaseEnterprise'))
+          },
+        },
+      )
+      return { enterprise, error: null }
+    } catch (e) {
+      // Left the page: nobody to warn.
+      if (signal?.aborted) return { enterprise: [], error: null, aborted: true }
+      // The message is inserted before «. Тренди показано…» — no double period.
+      const reason = ((e as Error)?.message || String(e)).trim().replace(/\.+$/, '')
+      return { enterprise: [], error: reason }
+    }
+  }
 
   const run = async () => {
     if (trendLines.length === 0) {
@@ -112,6 +193,7 @@ export function GrsTrendsPage() {
     }
     setRunning(true)
     setError(null)
+    setEnterpriseError(null)
     setProgress(t('phaseArchives'))
     try {
       const win =
@@ -148,23 +230,18 @@ export function GrsTrendsPage() {
       const failure = settled.find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined
       if (rows.length === 0 && failure) throw failure.reason
 
-      let enterprise: EnterpriseRows = []
+      const base = { rows, enterprise: [] as EnterpriseRows, type: periodType, from, to, lines: trendLines }
+      let enterpriseFailure: string | null = null
       if (withEnterprise) {
-        setProgress(t('phaseEnterprise'))
-        // Bare commercial days here, NOT `win`: the enterprise endpoint does
-        // the hourly 07:00→06:00 expansion itself, so an already-expanded
-        // window made it expand twice and miss the requested range.
-        enterprise = await getEnterpriseFetchFn(true)(
-          trendLines.map((l) => l.id),
-          from,
-          to,
-          periodType,
-          (pr) => setProgress(pollPhaseLabel(pr, t)),
-        ).catch(() => [])
+        const res = await fetchEnterprise(base)
+        if (res.aborted) return
+        base.enterprise = res.enterprise
+        enterpriseFailure = res.error
       }
 
       setProgress(t('phaseCalculating'))
-      setRaw({ rows, enterprise, type: periodType })
+      setRaw(base)
+      setEnterpriseError(enterpriseFailure)
       setUsedLines(trendLines)
     } catch (e) {
       setError((e as Error).message)
@@ -175,15 +252,36 @@ export function GrsTrendsPage() {
     }
   }
 
+  /** Industry only, for the archive rows already on screen (switch on, «Повторити»). */
+  const loadEnterprise = async (base: RunInput) => {
+    setRunning(true)
+    setEnterpriseError(null)
+    try {
+      const res = await fetchEnterprise(base)
+      if (res.aborted) return
+      setRaw({ ...base, enterprise: res.enterprise })
+      setEnterpriseError(res.error)
+    } finally {
+      setRunning(false)
+      setProgress(null)
+    }
+  }
+
   // Flipping the industry switch after a run must show its effect right away —
-  // otherwise the toggle looks dead until the button is pressed again.
+  // otherwise the toggle looks dead until the button is pressed again. The
+  // archive rows stay: on fetches only the industry for them, off just drops it.
   const firstRender = useRef(true)
   useEffect(() => {
     if (firstRender.current) {
       firstRender.current = false
       return
     }
-    if (raw) void run()
+    if (!raw) return
+    if (withEnterprise) void loadEnterprise(raw)
+    else {
+      setRaw({ ...raw, enterprise: [] })
+      setEnterpriseError(null)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [withEnterprise])
 
@@ -315,6 +413,28 @@ export function GrsTrendsPage() {
         </>
       }
     >
+      {enterpriseError && raw && (
+        <Alert
+          color="orange"
+          variant="light"
+          icon={<IconAlertTriangle size={16} />}
+          mb="sm"
+        >
+          <Group justify="space-between" wrap="nowrap" gap="sm">
+            <Text size="sm">{t('trendEnterpriseFailed').replace('{reason}', enterpriseError)}</Text>
+            <Button
+              size="xs"
+              variant="light"
+              color="orange"
+              leftSection={<IconRefresh size={14} />}
+              onClick={() => void loadEnterprise(raw)}
+            >
+              {t('trendEnterpriseRetry')}
+            </Button>
+          </Group>
+        </Alert>
+      )}
+
       {data && data.length > 0 && (
         <Paper withBorder radius="md" p="md">
           <Group justify="space-between" mb="sm" wrap="wrap" gap="sm">
