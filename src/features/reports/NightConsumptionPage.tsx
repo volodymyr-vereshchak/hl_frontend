@@ -107,7 +107,7 @@ export function NightConsumptionPage() {
 
   const run = async () => {
     if (reportLines.length === 0) {
-      setError('Немає ліній для звіту в цій філії')
+      setError(t('noReportLinesForBranch'))
       return
     }
     setRunning(true)

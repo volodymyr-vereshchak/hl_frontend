@@ -17,6 +17,13 @@ export const OverviewPage = lazy(() =>
 export const ArchivePage = lazy(() =>
   import('@/features/archive/ArchivePage').then((m) => ({ default: m.ArchivePage })),
 )
+/** The whole phone interface is one chunk, with its own login screen. */
+export const MobileApp = lazy(() =>
+  import('@/features/mobile/MobileApp').then((m) => ({ default: m.MobileApp })),
+)
+export const MobileLoginPage = lazy(() =>
+  import('@/features/mobile/MobileLoginPage').then((m) => ({ default: m.MobileLoginPage })),
+)
 export const AdminPage = lazy(() =>
   import('@/features/admin/AdminPage').then((m) => ({ default: m.AdminPage })),
 )

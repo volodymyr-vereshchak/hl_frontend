@@ -1,0 +1,1 @@
+var e=(e,t)=>({kind:`physical`,name:t,meter:e.meter,is_high_pressure:e.is_high_pressure,pressure_unit:e.pressure_unit,dp_unit:e.dp_unit}),t=e=>({kind:`dpd`,name:e.name,pressure_unit:e.pressure_unit}),n=e=>e.kind===`physical`&&!e.is_high_pressure&&!e.meter;export{n,e as r,t};

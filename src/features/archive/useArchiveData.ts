@@ -10,7 +10,8 @@ import {
   type ArchiveRow,
   type CountRow,
 } from '@/api/entities'
-import { commercialHourlyRange, commercialDayOf } from '@/domain/commercialDay'
+import { commercialDayOf, commercialEventRange, commercialHourlyRange } from '@/domain/commercialDay'
+import { periodTotalKey } from '@/domain/counters'
 import {
   convertPressureValue,
   isKnownUnit,
@@ -122,6 +123,23 @@ function byPeriod(rows: ArchiveRow[]): ArchiveRow[] {
   })
 }
 
+/**
+ * The span to count events over, so that the counters cover exactly the hours
+ * of the rows they are put on. The endpoint compares moments, both ends
+ * included, so a bare date would end at that day's midnight.
+ */
+export function counterRange(
+  type: 'daily' | 'hourly',
+  { fromDate, toDate }: DateRange,
+): { from: string; to: string } {
+  if (type === 'hourly' && (hasTime(fromDate) || hasTime(toDate))) {
+    // The last row stands for its whole hour.
+    const lastHour = hasTime(toDate) ? toIso(toDate).slice(0, 13) : `${toDate}T00`
+    return { from: toIso(fromDate), to: `${lastHour}:59:59` }
+  }
+  return commercialEventRange(dateOnly(fromDate), dateOnly(toDate))
+}
+
 async function fetchArchive(
   lineId: number,
   meta: LineMeta,
@@ -158,12 +176,14 @@ async function fetchArchive(
     }
     // Physical lines also carry intervention (И) and alarm (А) counters, which
     // come from separate endpoints and are merged onto each row by period.
+    // Losing them must not lose the archive: a failed one is null, "unknown".
+    const events = counterRange(type, range)
     const [physRows, editCounts, sysCounts] = await Promise.all([
       type === 'daily'
         ? archiveDataApi.getDailyData(ids, win.from, win.to)
         : archiveDataApi.getHourlyData(ids, win.from, win.to),
-      archiveCountsApi.getEditCounts(ids, dateOnly(fromDate), dateOnly(toDate)).catch(() => []),
-      archiveCountsApi.getSysCounts(ids, dateOnly(fromDate), dateOnly(toDate)).catch(() => []),
+      archiveCountsApi.getEditCounts(ids, events.from, events.to).catch(() => null),
+      archiveCountsApi.getSysCounts(ids, events.from, events.to).catch(() => null),
     ])
     const withCounts = mergeCounts(physRows, editCounts, sysCounts, type, lineId)
     return byPeriod(withOutputPressure(withCounts, meta))
@@ -202,17 +222,22 @@ function countKey(row: CountRow, type: ArchiveType): string | null {
   return commercialDayOf(date, d.getHours())
 }
 
-/** Merge И/А counters onto archive rows, summing per (line, period). */
+/**
+ * Merge И/А counters onto archive rows, summing per (line, period); null stays
+ * unknown. Every row also gets the totals of the period, for the footer: they
+ * include the events of days and hours without a record.
+ */
 function mergeCounts(
   rows: ArchiveRow[],
-  editCounts: CountRow[],
-  sysCounts: CountRow[],
+  editCounts: CountRow[] | null,
+  sysCounts: CountRow[] | null,
   type: ArchiveType,
   lineId: number,
 ): ArchiveRow[] {
-  const bucket = (list: CountRow[]) => {
+  const bucket = (list: CountRow[] | null) => {
+    if (!list) return null
     const map = new Map<string, number>()
-    for (const c of list ?? []) {
+    for (const c of list) {
       const key = countKey(c, type)
       if (!key) continue
       const id = c.line_id ?? lineId
@@ -220,6 +245,12 @@ function mergeCounts(
       map.set(k, (map.get(k) ?? 0) + (c.record_count ?? 0))
     }
     return map
+  }
+  const total = (list: CountRow[] | null) =>
+    list && list.reduce((n, c) => n + (c.record_count ?? 0), 0)
+  const totals = {
+    [periodTotalKey('edit_counts')]: total(editCounts),
+    [periodTotalKey('sys_counts')]: total(sysCounts),
   }
   const edits = bucket(editCounts)
   const alarms = bucket(sysCounts)
@@ -229,7 +260,12 @@ function mergeCounts(
     // Archive periods may carry a time part the counters' key does not.
     const key = type === 'hourly' ? String(r.period) : String(r.period).slice(0, 10)
     const k = `${id}_${key}`
-    return { ...r, edit_counts: edits.get(k) ?? 0, sys_counts: alarms.get(k) ?? 0 }
+    return {
+      ...r,
+      edit_counts: edits ? (edits.get(k) ?? 0) : null,
+      sys_counts: alarms ? (alarms.get(k) ?? 0) : null,
+      ...totals,
+    }
   })
 }
 
@@ -238,7 +274,20 @@ export const isPagedArchive = (type: ArchiveType) => type === 'sys' || type === 
 
 export function useArchiveData({ lineId, meta, type, range, enabled }: ArchiveQuery) {
   return useQuery({
-    queryKey: ['archive', type, lineId, meta?.kind, range.fromDate, range.toDate],
+    queryKey: [
+      'archive',
+      type,
+      lineId,
+      meta?.kind,
+      range.fromDate,
+      range.toDate,
+      // The output pressure is computed with these while fetching, so rows
+      // loaded under an outdated description of the line must not be reused.
+      meta?.meter,
+      meta?.is_high_pressure,
+      meta?.pressure_unit,
+      meta?.dp_unit,
+    ],
     enabled: enabled && lineId != null && meta != null && !isPagedArchive(type),
     queryFn: () => fetchArchive(lineId!, meta!, type, range),
   })

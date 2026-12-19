@@ -1,6 +1,8 @@
-import { useEffect } from 'react'
+import { Suspense, useEffect } from 'react'
 import { createBrowserRouter, Navigate, useLocation, useSearchParams } from 'react-router-dom'
 import { AppShellLayout } from '@/components/AppShellLayout'
+import { LoadingState } from '@/components/LoadingState'
+import { applyPhoneEntry } from '@/lib/uiVersion'
 import {
   AccidentsPage,
   AdminPage,
@@ -13,6 +15,7 @@ import {
   FlowCalcPage,
   GrsTrendsPage,
   LineComparisonPage,
+  MobileApp,
   NightConsumptionPage,
   OverviewPage,
 } from './lazyPages'
@@ -36,7 +39,11 @@ const LEGACY_ROUTE: Record<string, string> = {
 
 const LAST_ROUTE_KEY = 'hlv-last-route'
 
-/** Every known route, so a stale stored path can never strand the user. */
+/**
+ * Every known route, so a stale stored path can never strand the user.
+ * The phone interface (/m) is left out on purpose: it must never become the
+ * screen a desktop session comes back to.
+ */
 const KNOWN_ROUTES = [
   '/overview',
   '/enterprise-poll',
@@ -80,7 +87,18 @@ export function useRememberRoute() {
   }, [pathname])
 }
 
+// Before the router is created: it reads the address once, right then.
+applyPhoneEntry()
+
 export const router = createBrowserRouter([
+  {
+    path: '/m/*',
+    element: (
+      <Suspense fallback={<LoadingState />}>
+        <MobileApp />
+      </Suspense>
+    ),
+  },
   {
     path: '/',
     element: <AppShellLayout />,

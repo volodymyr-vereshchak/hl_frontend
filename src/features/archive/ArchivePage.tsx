@@ -20,6 +20,7 @@ import { useHotkeys } from '@/lib/hotkeys'
 import { useLanguage } from '@/locales/LanguageContext'
 import { getArchiveColumns, eventTypeLabel } from '@/domain/archiveColumns'
 import { commercialHourlyRange } from '@/domain/commercialDay'
+import { countersUnknown } from '@/domain/counters'
 import { DP_UNIT_DEFAULT, normalizeUnit, PRESSURE_UNIT_DEFAULT } from '@/domain/pressureUnits'
 import { TablePagination, type PageSizeOption } from '@/components/TablePagination'
 import { CheckboxFilter } from '@/components/CheckboxFilter'
@@ -318,6 +319,7 @@ export function ArchivePage() {
     // should be readable without looking anything up.
     const lineName = sanitizeForFileName(meta.name || `#${lineId}`)
     const fileBase = `${t(FILE_NAME_KEY[archiveType])}_${lineName}`
+    const note = countersUnknown(data) ? t('countersUnknown') : undefined
     // With the overlay on, export a per-enterprise breakdown instead.
     if (canOverlay && overlay.enabled) {
       await exportWithEnterpriseBreakdown(
@@ -328,10 +330,11 @@ export function ArchivePage() {
         lineId,
         meta.kind === 'virtual',
         dateRange,
+        note,
       )
       return
     }
-    exportArchiveToExcel(data, columns, archiveType, fileBase)
+    exportArchiveToExcel(data, columns, archiveType, fileBase, note)
   }
 
   const handleExport = async () => {
@@ -528,6 +531,18 @@ export function ArchivePage() {
                     ]}
                   />
                 </Group>
+              )}
+              {countersUnknown(rows) && (
+                <Alert
+                  color="amber"
+                  variant="light"
+                  icon={<IconInfoCircle size={16} />}
+                  m="xs"
+                  py={6}
+                  style={{ flexShrink: 0 }}
+                >
+                  {t('countersUnknown')}
+                </Alert>
               )}
               {/* sys/edit: narrow the events to the kinds being investigated.
                   Rendered from the period's own code list, not from the loaded

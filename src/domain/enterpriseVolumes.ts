@@ -135,16 +135,17 @@ export function breakdownHeader(
  * cell and contributes nothing.
  */
 export function breakdownRow(
-  lineCells: (string | number)[],
+  lineCells: (string | number | null)[],
   volume: unknown,
   enterpriseNames: string[],
   entry: Record<string, number | null> | undefined,
   insertAt: number = lineCells.length,
-): (string | number)[] {
+): (string | number | null)[] {
   // Unpolled periods stay blank rather than reading as a measured zero.
   const perEnterprise = enterpriseNames.map((name) => entry?.[name] ?? '')
   const totalEnt = perEnterprise.reduce<number>((s, v) => s + (typeof v === 'number' ? v : 0), 0)
-  const net = (Number(volume) || 0) - totalEnt
+  // No line volume, no net: «0 − enterprises» would be a made-up figure.
+  const net = volume == null || volume === '' ? null : (Number(volume) || 0) - totalEnt
   return [
     ...lineCells.slice(0, insertAt),
     net,

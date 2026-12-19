@@ -5,6 +5,7 @@ import {
   IconChartDots3,
   IconSettings,
   IconChevronDown,
+  IconDeviceMobile,
   IconKeyboard,
 } from '@tabler/icons-react'
 import { Suspense, useState } from 'react'
@@ -12,6 +13,7 @@ import { NavLink as RouterNavLink, Outlet, useLocation, useNavigate } from 'reac
 import { useRememberRoute } from '@/app/router'
 import { ANALYTICS_NAV, MAIN_NAV, REPORTS_NAV, type NavItem } from '@/app/navItems'
 import { useHotkeys } from '@/lib/hotkeys'
+import { isPhone, mobilePathFor, rememberUiChoice } from '@/lib/uiVersion'
 import { useLanguage } from '@/locales/LanguageContext'
 import { useUser } from '@/features/auth/UserContext'
 import { ColorSchemeToggle } from './ColorSchemeToggle'
@@ -60,6 +62,28 @@ function NavButton({ item, hotkey }: { item: NavItem; hotkey?: string }) {
       {...navButtonProps(active)}
     >
       {t(item.labelKey)}
+    </Button>
+  )
+}
+
+/** The way back to the phone interface. Phones only: a computer never sees it. */
+function MobileVersionLink() {
+  const { t } = useLanguage()
+  const navigate = useNavigate()
+  const { pathname } = useLocation()
+  if (!isPhone()) return null
+  return (
+    <Button
+      variant="light"
+      size="md"
+      mb="md"
+      leftSection={<IconDeviceMobile size={18} />}
+      onClick={() => {
+        rememberUiChoice('mobile')
+        navigate(mobilePathFor(pathname) ?? '/m/overview')
+      }}
+    >
+      {t('mobileVersion')}
     </Button>
   )
 }
@@ -222,6 +246,7 @@ export function AppShellLayout() {
 
       <AppShell.Main>
         <Box>
+          <MobileVersionLink />
           {/* Routes are code-split, so the first visit to a screen waits on
               its chunk. The app's own loader keeps that wait looking like
               every other wait in the app rather than a blank page. */}

@@ -18,7 +18,9 @@ import {
   type LineVolumeComparison,
 } from '@/domain/overviewCalculator'
 import type { Line } from '@/types'
+import { dpdLineMeta, physicalLineMeta } from '@/domain/lineMeta'
 import { TOPOLOGY_KEYS } from '@/lib/topologyKeys'
+import type { LineMeta } from '@/store/selectionStore'
 
 export interface LumgGroup {
   lumgId: number
@@ -33,10 +35,26 @@ export interface OverviewData {
   volumeComparisons: LineVolumeComparison[]
   pressures: Record<number, PressureReading>
   lineNames: Record<number, string>
+  /** What opening a line's archive needs, so no screen loads the tree for it. */
+  lineMeta: Record<number, LineMeta>
   lumgGroups: LumgGroup[]
   activeLines: number
   totalLines: number
   currentPeriod: { start: Date; end: Date }
+}
+
+/**
+ * The server answered and there is nothing to show. A class of its own, so a
+ * screen can tell this from a failure.
+ */
+export class OverviewEmptyError extends Error {
+  /** Locale key of the explanation. */
+  reasonKey: string
+  constructor(message: string, reasonKey: string) {
+    super(message)
+    this.name = 'OverviewEmptyError'
+    this.reasonKey = reasonKey
+  }
 }
 
 const fmtDate = (d: Date) => d.toISOString().split('T')[0]
@@ -58,6 +76,22 @@ export function useTopology() {
 }
 
 /**
+ * The newest hour the archive holds, asked once a minute while the tab is
+ * visible. Its error is also the cheapest sign of a lost connection.
+ */
+export function useLastPeriod(poll = true) {
+  return useQuery({
+    queryKey: ['hourly-last-period'],
+    queryFn: () => archiveDataApi.getLastPeriod(),
+    refetchInterval: poll ? 60_000 : false,
+    // A hidden tab has nothing to show; it catches up on focus instead.
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
+    staleTime: 0,
+  })
+}
+
+/**
  * Watches for a new hostlib import and refreshes the overview when one lands.
  *
  * The overview itself is expensive — a dozen requests and a full recompute —
@@ -68,15 +102,7 @@ export function useTopology() {
  */
 function useRefreshOnNewData() {
   const qc = useQueryClient()
-  const { data: lastPeriod } = useQuery({
-    queryKey: ['hourly-last-period'],
-    queryFn: () => archiveDataApi.getLastPeriod(),
-    refetchInterval: 60_000,
-    // A hidden tab has nothing to show; it catches up on focus instead.
-    refetchIntervalInBackground: false,
-    refetchOnWindowFocus: true,
-    staleTime: 0,
-  })
+  const { data: lastPeriod } = useLastPeriod()
 
   const seen = useRef<number | null>(null)
   useEffect(() => {
@@ -103,13 +129,16 @@ export function useOverviewData(branchId: number | null) {
 
   const query = useQuery({
     queryKey: ['overview', branchId],
-    enabled: branchId != null && topology.isSuccess,
+    // On the data, not on the last fetch: a failed background refresh of the
+    // branch list leaves the list in place, and must not switch this query off
+    // — a retry would then have nothing to run.
+    enabled: branchId != null && !!topology.data,
     // Coming back to the tab should show the current state of the station, not
     // whatever was true when it was last opened.
     refetchOnWindowFocus: true,
     queryFn: async (): Promise<OverviewData> => {
       const branchLumgIds = lumgs.filter((l) => l.branch_id === branchId).map((l) => l.id)
-      if (branchLumgIds.length === 0) throw new Error('Немає ЛУМГ для філії')
+      if (branchLumgIds.length === 0) throw new OverviewEmptyError('Немає ЛУМГ для філії', 'noLumgsForBranch')
 
       const lineToLumg: Record<number, number> = {}
       const linesResponses = await Promise.all(
@@ -123,7 +152,9 @@ export function useOverviewData(branchId: number | null) {
       const physReportIds = lines.map((l) => l.id)
 
       // DPD report lines join next to physical ones.
-      const dpdAll = await dpdLineApi.getByBranch(branchId!).catch(() => [])
+      // A branch without any answers an empty list, so a failure here is a real
+      // one. Passed on: swallowed, it left these lines out of the 24h total.
+      const dpdAll = await dpdLineApi.getByBranch(branchId!)
       const dpdReportLines = dpdAll.filter((l) => l.include_in_report && l.active !== false)
       dpdReportLines.forEach((dl) => {
         lineToLumg[dl.id] =
@@ -132,7 +163,7 @@ export function useOverviewData(branchId: number | null) {
       const dpdReportIds = dpdReportLines.map((l) => l.id)
       lines = [...lines, ...(dpdReportLines as unknown as Line[])]
       const reportLineIds = [...physReportIds, ...dpdReportIds]
-      if (reportLineIds.length === 0) throw new Error('Немає ліній для звіту в цій філії')
+      if (reportLineIds.length === 0) throw new OverviewEmptyError('Немає ліній, позначених «В огляді», у цій філії', 'noReportLinesForBranch')
 
       // dP params.
       const paramsMap: ParamsMap = {}
@@ -154,15 +185,15 @@ export function useOverviewData(branchId: number | null) {
       const [physHourly, dpdHourly] = await Promise.all([
         physReportIds.length ? archiveDataApi.getHourlyDataLast24h(physReportIds) : Promise.resolve([]),
         dpdReportIds.length
-          ? dpdLineApi.getHourlyData(dpdReportIds, dpdWindow.from, dpdWindow.to).catch(() => [])
+          ? dpdLineApi.getHourlyData(dpdReportIds, dpdWindow.from, dpdWindow.to)
           : Promise.resolve([]),
       ])
       const allHourlyData: HourlyRecord[] = [...physHourly, ...dpdHourly]
-      if (allHourlyData.length === 0) throw new Error('Немає даних за останні 24 години')
+      if (allHourlyData.length === 0) throw new OverviewEmptyError('Немає даних за останні 24 години', 'noDataFor24h')
 
       const physEndMs = maxTs(physHourly)
       const dpdEndMs = maxTs(dpdHourly)
-      if (physEndMs === null && dpdEndMs === null) throw new Error('Не вдалося визначити часові межі')
+      if (physEndMs === null && dpdEndMs === null) throw new OverviewEmptyError('Не вдалося визначити часові межі', 'noTimeBoundsError')
 
       // Per-line 24h windows anchored on each line's own latest record.
       const window24 = (rows: HourlyRecord[], endMs: number | null) => {
@@ -197,6 +228,10 @@ export function useOverviewData(branchId: number | null) {
 
       const lineNames: Record<number, string> = {}
       lines.forEach((l) => (lineNames[l.id] = l.name || `Лінія ${l.id}`))
+
+      const lineMeta: Record<number, LineMeta> = {}
+      lines.forEach((l) => (lineMeta[l.id] = physicalLineMeta(l, lineNames[l.id])))
+      dpdReportLines.forEach((d) => (lineMeta[d.id] = dpdLineMeta(d)))
 
       const lumgNameById: Record<number, string> = {}
       lumgs.forEach((l) => (lumgNameById[l.id] = l.name))
@@ -237,6 +272,7 @@ export function useOverviewData(branchId: number | null) {
         volumeComparisons,
         pressures,
         lineNames,
+        lineMeta,
         lumgGroups,
         activeLines,
         totalLines: reportLineIds.length,

@@ -16,14 +16,13 @@ const DEFAULT_API_URL = '/api'
 
 // ── Per-endpoint request timeouts ──────────────────────────────────────────
 const TIMEOUT_DPD = 610_000 // enterprise DPD polls — just above nginx's 600s
-const TIMEOUT_HEAVY = 120_000 // report generation
+const TIMEOUT_HEAVY = 120_000 // long scans and calculations
 const TIMEOUT_UPDATE_CHECK = 180_000 // fetching both repositories — above nginx's 170s
 const TIMEOUT_LIGHT = 12_000 // instant, high-frequency metadata/config
 const TIMEOUT_DEFAULT = 30_000 // archive data queries (daily/hourly/counts/…)
 
 function timeoutForEndpoint(endpoint: string): number {
   if (/^\/enterprise\/volumes/.test(endpoint)) return TIMEOUT_DPD
-  if (/^\/get_report/.test(endpoint)) return TIMEOUT_HEAVY
   if (/^\/system-update\/check/.test(endpoint)) return TIMEOUT_UPDATE_CHECK
   // Звірка ФХП rebuilds a step function per line per parameter over the range.
   if (/^\/gas_routes\/\d+\/fhp_report/.test(endpoint)) return TIMEOUT_HEAVY
@@ -54,6 +53,17 @@ export class ApiError extends Error {
     this.url = url
   }
 }
+
+/** The request got no answer at all: no network, no VPN, or a timeout. */
+export const isConnectionError = (e: unknown): e is ApiError =>
+  e instanceof ApiError && e.status === null
+
+/**
+ * The server could not answer, which says nothing about the session: no answer
+ * at all, or a 5xx from the backend or from nginx in front of a stopped one.
+ */
+export const isServerUnavailable = (e: unknown): e is ApiError =>
+  e instanceof ApiError && (e.status === null || e.status >= 500)
 
 /** One entry of FastAPI's 422 body: which field failed and why. */
 interface ValidationIssue {

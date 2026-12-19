@@ -40,6 +40,31 @@ body {
   --hlv-stale-bg: color-mix(in srgb, var(--mantine-color-red-9) 12%, var(--hlv-surface));
 }
 
+/* The phone interface (/m) sets text at 11–13 px on a screen held at arm's
+   length, so its secondary and accent text sit one step further from the
+   background than the desktop's. Same palettes, nothing new. */
+:root,
+[data-mantine-color-scheme='light'] {
+  --hlv-m-dim: var(--mantine-color-steel-8);
+  --hlv-m-accent: var(--mantine-color-petrol-7);
+  --hlv-m-accent-bg: rgba(14, 143, 143, 0.12);
+  --hlv-m-danger: var(--mantine-color-red-9);
+  --hlv-m-warn: var(--mantine-color-amber-7);
+  --hlv-m-warn-bg: var(--mantine-color-amber-0);
+  --hlv-m-warn-border: var(--mantine-color-amber-3);
+  --hlv-m-hatch: rgba(90, 107, 117, 0.1);
+}
+[data-mantine-color-scheme='dark'] {
+  --hlv-m-dim: var(--mantine-color-steel-3);
+  --hlv-m-accent: var(--mantine-color-petrol-4);
+  --hlv-m-accent-bg: rgba(34, 173, 170, 0.16);
+  --hlv-m-danger: var(--mantine-color-red-4);
+  --hlv-m-warn: var(--mantine-color-amber-4);
+  --hlv-m-warn-bg: #2d2519;
+  --hlv-m-warn-border: var(--mantine-color-amber-8);
+  --hlv-m-hatch: rgba(173, 186, 193, 0.08);
+}
+
 body {
   background: var(--hlv-page-bg);
 }

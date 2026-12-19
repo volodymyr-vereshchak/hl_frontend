@@ -15,9 +15,10 @@ import { VolumeFixMark } from '@/components/VolumeFixMark'
 import { useStickyRowHeights } from '@/components/useMeasuredHeight'
 import { numericStyle } from '@/theme/theme'
 import { useLanguage } from '@/locales/LanguageContext'
-import { columnAggregate, fold, type Aggregate } from '@/domain/aggregate'
+import { columnAggregate, columnValues, fold, type Aggregate } from '@/domain/aggregate'
 import { getArchiveColumns, resolveEditName } from '@/domain/archiveColumns'
 import { PressureUnitPicker } from '@/components/PressureUnitPicker'
+import { isCounter, periodTotal } from '@/domain/counters'
 import { DP_UNIT_DEFAULT, PRESSURE_UNIT_DEFAULT } from '@/domain/pressureUnits'
 import { formatEditValue } from '@/domain/valueConverter'
 import { cellFixMark } from '@/domain/volumeFix'
@@ -259,8 +260,10 @@ export const ArchiveTable = memo(function ArchiveTable({
     for (const spec of specs) {
       if (!spec.isSummable && !spec.isAveragable) continue
       const how = columnAggregate(spec, aggregates[spec.key])
-      const values = rows.map((r) => Number(r[spec.key])).filter((n) => isFinite(n))
-      const folded = fold(values, how)
+      // A sum of events is of all the period has, as on the phone. The others
+      // describe the rows: the least, the most and the average of one of them.
+      const all = how === 'sum' && isCounter(spec.key) ? periodTotal(rows, spec.key) : undefined
+      const folded = all === undefined ? fold(columnValues(rows, spec.key), how) : all
       out[spec.key] = {
         text: folded == null ? '—' : fmtNumber(folded, decimalsFor(spec.key)),
         how,

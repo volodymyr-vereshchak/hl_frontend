@@ -386,9 +386,9 @@ export function RingsTab() {
                   <Table.Th>Філія</Table.Th>
                   <Table.Th>ЛУМГ</Table.Th>
                   <Table.Th ta="center">Ліній</Table.Th>
-                  {/* No "У звіт": nothing reads include_in_report for a ring.
+                  {/* No "В огляді": nothing reads include_in_report for a ring.
                       The overview builds from physical and DPD lines only, and
-                      the night report takes every ring regardless — so the
+                      «Нічне споживання» takes every ring regardless — so the
                       switch promised a setting that did not exist. */}
                   <Table.Th ta="center">У тренди</Table.Th>
                   <Table.Th ta="center">Активне</Table.Th>

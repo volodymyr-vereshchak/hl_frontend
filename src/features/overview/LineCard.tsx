@@ -2,6 +2,7 @@ import { Card, Text, Group, Box, Stack, Tooltip } from '@mantine/core'
 import { IconArrowUpRight, IconArrowDownRight, IconMinus } from '@tabler/icons-react'
 import { numericStyle } from '@/theme/theme'
 import { useLanguage } from '@/locales/LanguageContext'
+import { fmtLag, isStaleLag, lineLagMs } from '@/domain/lineLag'
 import type {
   PressureReading,
   FlowComparison,
@@ -20,19 +21,6 @@ const fmt = (n: number | null | undefined, d = 2) =>
   n == null || isNaN(n) ? '—' : Number(n).toFixed(d)
 const fmtVol = (n: number | null | undefined) =>
   n == null || isNaN(n) ? '—' : Number(n).toLocaleString('uk-UA', { maximumFractionDigits: 1 })
-
-/**
- * Lag as "3 год" / "2 дн 3 год". The archive is hourly, so a line can only ever
- * be behind by whole hours — minutes would be noise.
- */
-function fmtLag(ms: number, t: (k: string) => string): string {
-  const totalH = Math.max(1, Math.round(ms / 3_600_000))
-  const d = Math.floor(totalH / 24)
-  const h = totalH % 24
-  if (d === 0) return `${h} ${t('unitHourShort')}`
-  if (h === 0) return `${d} ${t('unitDayShort')}`
-  return `${d} ${t('unitDayShort')} ${h} ${t('unitHourShort')}`
-}
 
 function fmtTime(ts: Date | string | undefined): string {
   if (!ts) return '--:--'
@@ -140,18 +128,8 @@ function DpBar({ dp }: { dp: NonNullable<PressureReading['dpData']> }) {
 export function LineCard({ lineName, pressure, flow, volume, referenceTime }: LineCardProps) {
   const { t } = useLanguage()
   const dp = pressure.dpData
-  // Behind the rest of the branch, not merely different from it. A ДПД line
-  // polled over GSM often closes its hour before the hostlib files arrive and
-  // is then an hour AHEAD of the physical lines the reference comes from —
-  // that is data arriving early, and marking it red said the opposite.
-  const lagMs =
-    referenceTime && pressure.timestamp
-      ? Math.max(
-          0,
-          new Date(referenceTime).getTime() - new Date(pressure.timestamp).getTime(),
-        )
-      : 0
-  const isStale = lagMs > 60_000
+  const lagMs = lineLagMs(referenceTime, pressure.timestamp)
+  const isStale = isStaleLag(lagMs)
 
   const card = (
     <Card

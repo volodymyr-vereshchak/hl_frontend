@@ -1,4 +1,5 @@
 import { columnTitle, resolveEditName, type ArchiveColumn } from '@/domain/archiveColumns'
+import { isCounter } from '@/domain/counters'
 import { formatEditValue } from '@/domain/valueConverter'
 import {
   breakdownHeader,
@@ -15,6 +16,21 @@ import type { ArchiveType } from '@/types'
 import type { DateRange } from '@/store/selectionStore'
 import { stamp, writeSheet } from '@/lib/xlsx'
 
+/** A remark under the table, set off by an empty row. */
+const noteRows = (note?: string): string[][] => (note ? [[], [note]] : [])
+
+/**
+ * A measured value as a cell. A missing one stays an empty cell, as the table
+ * shows «—» for it: `Number(null)` and `Number('')` are 0, and a 0 in the file
+ * would read as a measured zero. A real 0 stays 0.
+ */
+export function valueCell(key: string, raw: unknown): string | number | null {
+  // A counter that could not be loaded: unknown, which is not the same as none.
+  if (raw === null && isCounter(key)) return '—'
+  if (raw == null || raw === '') return null
+  const n = Number(raw)
+  return isFinite(n) ? n : String(raw)
+}
 
 /** Export the current archive rows to an .xlsx file (SheetJS). */
 export function exportArchiveToExcel(
@@ -22,6 +38,7 @@ export function exportArchiveToExcel(
   columns: ArchiveColumn[],
   type: ArchiveType,
   fileBase: string,
+  note?: string,
 ) {
   const header = columns.map(columnTitle)
   const body = rows.map((row) =>
@@ -35,11 +52,10 @@ export function exportArchiveToExcel(
         return formatEditValue(raw == null ? null : Number(raw))
       }
       if (c.key === 'sys_name' || c.key === 'edit_name') return raw ?? ''
-      const n = Number(raw)
-      return isFinite(n) ? n : (raw ?? '')
+      return valueCell(c.key, raw)
     }),
   )
-  void writeSheet(`${fileBase}_${stamp()}`, 'Archive', [header, ...body])
+  void writeSheet(`${fileBase}_${stamp()}`, 'Archive', [header, ...body, ...noteRows(note)])
 }
 
 /**
@@ -56,6 +72,7 @@ export async function exportWithEnterpriseBreakdown(
   lineId: number,
   isVirtual: boolean,
   range: DateRange,
+  note?: string,
 ) {
   const periodType: PeriodType = type === 'hourly' ? 'hourly' : 'daily'
   // Bare commercial days: the endpoint expands them itself (hourly → D 07:00 to
@@ -79,12 +96,11 @@ export async function exportWithEnterpriseBreakdown(
     const base = columns.map((c) => {
       const raw = row[c.key]
       if (c.key === 'period') return String(raw ?? '')
-      const n = Number(raw)
-      return isFinite(n) ? n : (raw ?? '')
+      return valueCell(c.key, raw)
     })
     const entry = byPeriod.get(enterprisePeriodKey(row.period, periodType))
-    return breakdownRow(base as (string | number)[], row.volume, enterpriseCols, entry, insertAt)
+    return breakdownRow(base, row.volume, enterpriseCols, entry, insertAt)
   })
 
-  void writeSheet(`${fileBase}_${stamp()}`, 'Промисловість', [header, ...body])
+  void writeSheet(`${fileBase}_${stamp()}`, 'Промисловість', [header, ...body, ...noteRows(note)])
 }

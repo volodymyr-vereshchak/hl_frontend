@@ -29,9 +29,10 @@ import { useSelectionStore } from '@/store/selectionStore'
 import { useLanguage } from '@/locales/LanguageContext'
 import { numericStyle } from '@/theme/theme'
 import { LineCard } from './LineCard'
-import { useOverviewData, type OverviewData, type LumgGroup } from './useOverviewData'
+import { OverviewEmptyError, useOverviewData, type OverviewData, type LumgGroup } from './useOverviewData'
 import { useEnsureValidBranch } from '@/features/reports/useBranchLines'
 import { LoadingState } from '@/components/LoadingState'
+import { ApiError, isConnectionError } from '@/lib/apiClient'
 
 function fmtNum(n: number, digits = 0) {
   return n.toLocaleString('uk-UA', { maximumFractionDigits: digits, minimumFractionDigits: digits })
@@ -197,7 +198,13 @@ export function OverviewPage() {
 
       {error && (
         <Alert color="red" variant="light" icon={<IconAlertTriangle size={16} />}>
-          {(error as Error).message}
+          {isConnectionError(error)
+            ? `${t('connNoServer')}. ${t('connCheckNetwork')}`
+            : error instanceof ApiError
+              ? `${t('errorLoading')}: ${error.message}`
+              : error instanceof OverviewEmptyError
+                ? t(error.reasonKey)
+                : (error as Error).message}
         </Alert>
       )}
 

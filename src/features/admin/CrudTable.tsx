@@ -41,6 +41,8 @@ export interface CrudField<T> {
   required?: boolean
   /** Grey hint inside the empty box — an example, not an instruction. */
   placeholder?: string
+  /** What the field does: a tooltip on the column header and a line under the form control. */
+  hint?: string
   /** Hide from the table body (still editable in the form). */
   hideInTable?: boolean
   /** Hide from the create/edit form (e.g. computed columns). */
@@ -362,7 +364,13 @@ export function CrudTable<T extends { id: number }, C = unknown>({
                 <Table.Tr>
                   {tableFields.map((f) => (
                     <Table.Th key={f.key} style={{ textAlign: f.numeric ? 'right' : 'left' }}>
-                      {f.label}
+                      {f.hint ? (
+                        <Tooltip label={f.hint} withArrow multiline w={280}>
+                          <span style={{ cursor: 'help' }}>{f.label}</span>
+                        </Tooltip>
+                      ) : (
+                        f.label
+                      )}
                     </Table.Th>
                   ))}
                   {hasActions && <Table.Th w={110} />}
@@ -447,6 +455,7 @@ export function CrudTable<T extends { id: number }, C = unknown>({
                 <Checkbox
                   key={f.key}
                   label={f.label}
+                  description={f.hint}
                   checked={!!value}
                   onChange={(e) => setForm({ ...form, [f.key]: e.currentTarget.checked })}
                 />

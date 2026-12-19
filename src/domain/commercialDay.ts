@@ -55,6 +55,25 @@ export function commercialHourlyRange(fromDate: string, toDate: string): { from:
 }
 
 /**
+ * The moments of the commercial days [fromDate, toDate], for EVENTS rather than
+ * hourly records: events carry minutes, so the last hour has to be covered to
+ * its last second and not only at its start.
+ */
+export function commercialEventRange(
+  fromDate: string,
+  toDate: string,
+): { from: string; to: string } {
+  const h = getContractHour()
+  return {
+    from: `${fromDate}T${pad(h)}:00:00`,
+    to:
+      h > 0
+        ? `${addDays(toDate, 1)}T${pad(h - 1)}:59:59`
+        : `${toDate}T23:59:59`,
+  }
+}
+
+/**
  * The commercial day (YYYY-MM-DD) that a calendar date + hour belongs to.
  * Hours below CONTRACT_HOUR → previous day; CONTRACT_HOUR+ → same day.
  */

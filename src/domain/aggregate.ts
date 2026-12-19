@@ -34,6 +34,18 @@ export function columnAggregate(
   return chosen ?? defaultAggregate(spec)
 }
 
+/**
+ * The numbers of one column, as every summary of an archive reads them.
+ * A period with no value is left out: Number(null) is 0, and that zero dragged
+ * the minimum and the average down. A recorded 0 counts.
+ */
+export const columnValues = (rows: readonly object[], key: string): number[] =>
+  rows
+    .map((r) => (r as Record<string, unknown>)[key])
+    .filter((v) => v != null && v !== '')
+    .map(Number)
+    .filter((n) => isFinite(n))
+
 /** Null for an empty column — the footer shows a dash rather than a zero. */
 export function fold(values: number[], how: Aggregate): number | null {
   if (!values.length) return null

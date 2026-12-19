@@ -156,7 +156,12 @@ export function LinesConfigTab() {
     },
     { key: 'meter', label: 'Лічильник', type: 'checkbox' },
     { key: 'is_high_pressure', label: 'Високий тиск', type: 'checkbox' },
-    { key: 'include_in_report', label: 'У звіт', type: 'checkbox' },
+    {
+      key: 'include_in_report',
+      label: 'В огляді',
+      type: 'checkbox',
+      hint: 'Показувати лінію в огляді (повна й мобільна версії) та враховувати в «Нічному споживанні»',
+    },
     { key: 'include_in_trends', label: 'У тренди', type: 'checkbox' },
     { key: 'pressure_unit', label: 'Од. тиску', type: 'select', options: unitOptions('pressure_unit') },
     { key: 'dp_unit', label: 'Од. перепаду', type: 'select', options: unitOptions('dp_unit') },

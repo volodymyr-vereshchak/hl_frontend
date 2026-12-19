@@ -921,7 +921,16 @@ export function DpdLinesTab() {
                   <Table.Th>Філія / ЛУМГ</Table.Th>
                   <Table.Th>Поточний прилад</Table.Th>
                   <Table.Th ta="center">Приладів</Table.Th>
-                  <Table.Th ta="center">У звіт</Table.Th>
+                  <Table.Th ta="center">
+                    <Tooltip
+                      label="Показувати лінію в огляді (повна й мобільна версії)"
+                      withArrow
+                      multiline
+                      w={280}
+                    >
+                      <span style={{ cursor: 'help' }}>В огляді</span>
+                    </Tooltip>
+                  </Table.Th>
                   <Table.Th ta="center">У тренди</Table.Th>
                   <Table.Th ta="center">Активна</Table.Th>
                   <Table.Th>Дані</Table.Th>

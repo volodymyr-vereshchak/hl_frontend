@@ -97,18 +97,17 @@ export const archiveDataApi = {
     return result?.last_period ? new Date(result.last_period) : null
   },
 
+  /**
+   * An empty list means the server has no rows. A failed request is thrown to
+   * the caller: swallowed here, a lost connection read as "no data".
+   */
   async getHourlyDataLast24h(lineIds: number[] = grsConfig.LINES_IDS): Promise<HourlyRecord[]> {
-    try {
-      const lastPeriod = await this.getLastPeriod(lineIds)
-      const anchor = lastPeriod || new Date()
-      const endDate = new Date(anchor.getTime() + 2 * 864e5).toISOString().split('T')[0]
-      const startDate = new Date(anchor.getTime() - 3 * 864e5).toISOString().split('T')[0]
-      const result = await this.getHourlyData(lineIds, startDate, endDate)
-      return result && result.length > 0 ? result : []
-    } catch (error) {
-      console.error('Error in getHourlyDataLast24h:', error)
-      return []
-    }
+    const lastPeriod = await this.getLastPeriod(lineIds)
+    const anchor = lastPeriod || new Date()
+    const endDate = new Date(anchor.getTime() + 2 * 864e5).toISOString().split('T')[0]
+    const startDate = new Date(anchor.getTime() - 3 * 864e5).toISOString().split('T')[0]
+    const result = await this.getHourlyData(lineIds, startDate, endDate)
+    return result && result.length > 0 ? result : []
   },
 }
 
@@ -135,8 +134,9 @@ export interface ArchiveRow {
   enterprise_fix_hours?: number
   enterprise_fix_zeroed?: number
   density?: number
-  edit_counts?: number
-  sys_counts?: number
+  /** null = the counter could not be loaded (domain/counters). */
+  edit_counts?: number | null
+  sys_counts?: number | null
   edit_name?: string
   sys_name?: string
   old_value?: number | string
