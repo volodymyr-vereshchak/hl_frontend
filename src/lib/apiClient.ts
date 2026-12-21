@@ -33,6 +33,10 @@ function timeoutForEndpoint(endpoint: string): number {
   // Training fits a model per station with a month held out at a time; the
   // analysis reruns the detector over everything stored.
   if (/^\/grs-model\/(train|analysis)/.test(endpoint)) return TIMEOUT_HEAVY
+  // Merging a branch's configuration writes thousands of rows, and a preview is
+  // the same merge rolled back.
+  if (/^\/grmu_branch\/(config-import|\d+\/config-snapshots\/\d+\/apply)/.test(endpoint))
+    return TIMEOUT_HEAVY
   if (/^\/(auth|config|lines|virtual_lines)/.test(endpoint)) return TIMEOUT_LIGHT
   return TIMEOUT_DEFAULT
 }
@@ -46,11 +50,19 @@ function retriesForEndpoint(endpoint: string, maxRetries: number): number {
 export class ApiError extends Error {
   status: number | null
   url: string | null
-  constructor(message: string, status: number | null = null, url: string | null = null) {
+  /** The server's own name of the refusal, where it gives one beside `detail`. */
+  code: string | null
+  constructor(
+    message: string,
+    status: number | null = null,
+    url: string | null = null,
+    code: string | null = null,
+  ) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.url = url
+    this.code = code
   }
 }
 
@@ -155,7 +167,8 @@ async function makeRequest<T>(endpoint: string, options: RequestOptions = {}): P
 
   const requestOptions: RequestInit = {
     headers: {
-      'Content-Type': 'application/json',
+      // A form has to name its own boundary, which only the browser knows.
+      ...(rest.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
       Accept: 'application/json',
       ...(headers as Record<string, string>),
     },
@@ -175,9 +188,11 @@ async function makeRequest<T>(endpoint: string, options: RequestOptions = {}): P
         // Read the body before the re-auth branch: it can only be read once,
         // and the ApiError below needs it whichever way the branch goes.
         let detail = response.statusText
+        let code: string | null = null
         try {
           const body = await response.json()
           if (body.detail) detail = formatDetail(body.detail)
+          if (typeof body.code === 'string') code = body.code
         } catch {
           /* non-JSON error body */
         }
@@ -194,7 +209,7 @@ async function makeRequest<T>(endpoint: string, options: RequestOptions = {}): P
           }
         }
 
-        throw new ApiError(detail, response.status, url)
+        throw new ApiError(detail, response.status, url, code)
       }
 
       if (response.status === 204 || response.headers.get('content-length') === '0') {
@@ -250,6 +265,9 @@ export const api = {
       method: 'POST',
       body: data !== undefined ? JSON.stringify(data) : undefined,
     }),
+  /** Multipart upload. Like every POST it is sent once, never retried. */
+  postForm: <T>(endpoint: string, form: FormData, params?: QueryParams) =>
+    makeRequest<T>(`${endpoint}${buildQuery(params)}`, { method: 'POST', body: form }),
   put: <T>(endpoint: string, data?: unknown) =>
     makeRequest<T>(endpoint, {
       method: 'PUT',

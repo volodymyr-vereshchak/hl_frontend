@@ -661,25 +661,99 @@ export const updateApi = {
 
 // ── Branch configuration transfer ───────────────────────────────────────────
 /**
- * Carrying a configured branch to the central server: one JSON file down from
- * the branch, the same file up on the other side. Both go around the JSON
- * client — a download needs the browser to save it, and `api.post` cannot send
- * FormData (it stringifies the body and forces Content-Type: application/json).
+ * Carrying a branch's configuration between servers: one JSON file down from
+ * the one, the same file up on the other. Every import, undo included, first
+ * runs as a preview: the real merge, rolled back.
  */
+
+/** `restore` also makes histories and members exactly as in the file. */
+export type TransferMode = 'update' | 'restore'
+
+/** The answer to one conflict: it is that row, it is a new one, or «I agree». */
+export type TransferDecision = { use: number } | { create: true } | { confirm: true }
+/** By `TransferConflict.key`. */
+export type TransferDecisions = Record<string, TransferDecision>
+
+export interface TransferFieldChange {
+  field: string
+  old: unknown
+  new: unknown
+  /** A password: the values are never sent, only that it changes. */
+  secret: boolean
+}
+
+export interface TransferChange {
+  entity: string
+  id: number | null
+  label: string
+  /** By what the row was recognised. */
+  matched_by: string
+  fields: TransferFieldChange[]
+}
+
+export interface TransferRow {
+  entity: string
+  label: string
+}
+
+export interface TransferCandidate {
+  id: number
+  label: string
+  matched_by: string
+  details: string
+}
+
+export interface TransferConflict {
+  key: string
+  entity: string
+  label: string
+  reason: string
+  message: string
+  /** Nothing is applied while one of these is open, though `errors` is empty. */
+  blocking: boolean
+  can_create: boolean
+  /** Not a question of which row: only an agreement lets it through. */
+  can_confirm: boolean
+  candidates: TransferCandidate[]
+}
+
+export interface TransferDpdRequests {
+  /** Correctors of the active metering points, and those without an archive here. */
+  correctors: number
+  without_archive: number
+  /** The day the latter are asked from, YYYY-MM-DD. null when there are none. */
+  since: string | null
+  /** Active ДПД lines, and those without an archive here. */
+  lines: number
+  lines_without_archive: number
+  /** The earliest installation among the latter. */
+  lines_since: string | null
+}
+
 export interface BranchImportReport {
   branch_name: string
   /**
    * How the target was decided: `chosen` — the administrator picked it; the
    * rest is what the file matched by itself (transfer id, name, or nothing).
    */
-  matched_by: 'chosen' | 'uid' | 'name' | 'new'
-  /** The branch this lands on, so the screen can preselect it. null = new. */
+  matched_by: 'chosen' | 'uid' | 'name' | 'new' | 'snapshot'
+  /** The branch this lands on. null = a new one. */
   branch_id: number | null
   dry_run: boolean
+  mode: TransferMode | 'undo'
+  /** Rows per table. Complete, unlike the lists below. */
   created: Record<string, number>
   updated: Record<string, number>
+  removed: Record<string, number>
+  /** {table: {by what: rows}} */
+  matched: Record<string, Record<string, number>>
+  changes: TransferChange[]
+  /** Without the rows under a parent that is created itself: those are only counted. */
+  created_rows: TransferRow[]
+  removed_rows: TransferRow[]
   /** Rows here and not in the file — listed only, never touched. */
   local_only: Record<string, string[]>
+  conflicts: TransferConflict[]
   /** ЛУМГ in the file with no counterpart here — each would be created. */
   new_lumgs: string[]
   /** ЛУМГ here with no counterpart in the file — candidates for a rename. */
@@ -687,16 +761,43 @@ export interface BranchImportReport {
   warnings: string[]
   errors: string[]
   notes: Record<string, unknown>
+  /** What the scheduler will ask ДПД for afterwards. null = nothing. */
+  dpd_requests: TransferDpdRequests | null
+  /** The state to return to. null for a preview and for a created branch. */
+  snapshot_id: number | null
+  /**
+   * Of the file, the choices, the state and the outcome; sent back with the
+   * apply, which is refused (409) if it would do anything else by then.
+   * null: there is nothing to apply.
+   */
+  fingerprint: string | null
   applied: boolean
 }
 
-export interface BranchImportTarget {
+export interface BranchImportOptions {
+  dryRun: boolean
+  mode: TransferMode
   /** Branch to update. Omit together with `createNew` to let the file decide. */
-  targetBranchId?: number | null
+  targetBranchId?: number
   createNew?: boolean
   /** File ЛУМГ name → id of the existing ЛУМГ it renames. */
   lumgMap?: Record<string, number>
+  decisions?: TransferDecisions
+  /** Of the preview. Only for an apply. */
+  fingerprint?: string
 }
+
+/** A state of a branch's configuration, kept before every import. */
+export interface BranchSnapshot {
+  id: number
+  branch_id: number
+  created_at: string
+  created_by: string
+  reason: string
+  bundle_version: number
+}
+
+const filled = (value?: object) => !!value && Object.keys(value).length > 0
 
 export const branchTransferApi = {
   download: (branchId: number, includeSecrets = true) =>
@@ -705,29 +806,33 @@ export const branchTransferApi = {
       '_blank',
     ),
 
-  async upload(
-    file: File,
-    dryRun: boolean,
-    target: BranchImportTarget = {},
-  ): Promise<BranchImportReport> {
+  upload(file: Blob, name: string, options: BranchImportOptions) {
     const form = new FormData()
-    form.append('file', file)
-    if (target.lumgMap && Object.keys(target.lumgMap).length) {
-      form.append('lumg_map', JSON.stringify(target.lumgMap))
-    }
-    const qs = new URLSearchParams({ dry_run: String(dryRun) })
-    if (target.targetBranchId != null) qs.set('target_branch_id', String(target.targetBranchId))
-    if (target.createNew) qs.set('create_new', 'true')
-
-    const res = await fetch(`${apiBaseUrl()}/grmu_branch/config-import?${qs}`, {
-      method: 'POST',
-      body: form,
-      credentials: 'include',
+    form.append('file', file, name)
+    if (filled(options.lumgMap)) form.append('lumg_map', JSON.stringify(options.lumgMap))
+    if (filled(options.decisions)) form.append('decisions', JSON.stringify(options.decisions))
+    if (options.fingerprint) form.append('fingerprint', options.fingerprint)
+    return api.postForm<BranchImportReport>('/grmu_branch/config-import', form, {
+      dry_run: options.dryRun,
+      mode: options.mode,
+      target_branch_id: options.targetBranchId,
+      create_new: options.createNew || undefined,
     })
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: res.statusText }))
-      throw new Error(typeof err.detail === 'string' ? err.detail : JSON.stringify(err.detail))
-    }
-    return res.json()
   },
+
+  /** Newest first. */
+  snapshots: (branchId: number) =>
+    api.get<BranchSnapshot[]>(`/grmu_branch/${branchId}/config-snapshots`),
+
+  applySnapshot: (
+    branchId: number,
+    snapshotId: number,
+    dryRun: boolean,
+    decisions: TransferDecisions = {},
+    fingerprint?: string,
+  ) =>
+    api.post<BranchImportReport>(
+      `/grmu_branch/${branchId}/config-snapshots/${snapshotId}/apply?dry_run=${dryRun}`,
+      { decisions, fingerprint },
+    ),
 }
