@@ -584,8 +584,11 @@ export interface ArchiveRefreshStatus {
   status: 'idle' | 'running' | 'done' | 'error' | string
   started_at?: string | null
   finished_at?: string | null
+  /** REQUESTS, not devices: each device is asked in several stretches of time. */
   progress_done?: number | null
   progress_total?: number | null
+  /** How many devices those requests are for. */
+  progress_devices?: number | null
   error?: string | null
   /** Local times (HH:MM) the scheduler refreshes at. */
   refresh_times?: string[]
@@ -642,21 +645,24 @@ export const dpdCredentialApi = {
 
 // ── Hostlib update job ──────────────────────────────────────────────────────
 export interface UpdateJobStatus {
-  status: 'idle' | 'running' | 'done' | 'error' | string
+  /** `partial`: some of the ЛУМГ failed; `error`: all of them, or the run itself. */
+  status: 'idle' | 'running' | 'done' | 'partial' | 'error' | string
   started_at?: string | null
   finished_at?: string | null
   error?: string | null
   lumg_id?: number | null
   lumgs?: Record<string, string>
+  /** Why a ЛУМГ was not updated, by its id. */
+  lumg_errors?: Record<string, string> | null
 }
 
 export const updateApi = {
   status: () => api.get<UpdateJobStatus>('/update_data/status'),
-  updateAll: () => api.post<unknown>('/update_data/'),
-  updateLumg: (lumgId: number) => api.post<unknown>(`/update_data/${lumgId}`),
+  updateAll: () => api.post<UpdateJobStatus>('/update_data/'),
+  updateLumg: (lumgId: number) => api.post<UpdateJobStatus>(`/update_data/${lumgId}`),
   updateDirect: (lumgId: number, path: string) =>
-    api.post<unknown>('/update_data/direct', { lumg_id: lumgId, path }),
-  reset: () => api.post<unknown>('/update_data/reset'),
+    api.post<UpdateJobStatus>('/update_data/direct', { lumg_id: lumgId, path }),
+  reset: () => api.post<UpdateJobStatus>('/update_data/reset'),
 }
 
 // ── Branch configuration transfer ───────────────────────────────────────────

@@ -151,11 +151,15 @@ export function AdminPage() {
   // A tab asked for from another tab — the monitor sending somebody to the
   // enterprise card whose settings it shows but no longer edits. The request
   // is left standing until the destination has taken it, because the tab
-  // switches first and the form opens on the next render.
+  // switches first and the form opens on the next render. A request for the
+  // tab alone has nobody else to take it.
   const wanted = useAdminNavigation((s) => s.tab)
+  const forRow = useAdminNavigation((s) => s.enterpriseId ?? s.dpdLineId)
+  const taken = useAdminNavigation((s) => s.taken)
   useEffect(() => {
     if (wanted && wanted !== activeTab) setActiveTab(wanted)
-  }, [wanted, activeTab, setActiveTab])
+    if (wanted && forRow === null) taken()
+  }, [wanted, forRow, activeTab, setActiveTab, taken])
 
   // The same, arriving by link from another browser tab (enterpriseEditHref).
   const [params, setParams] = useSearchParams()

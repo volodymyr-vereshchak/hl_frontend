@@ -21,6 +21,8 @@ interface AdminNavigation {
   dpdLineId: number | null
   openEnterprise: (id: number) => void
   openDpdLine: (id: number) => void
+  /** Just the tab, with no row in mind. */
+  openTab: (tab: string) => void
   taken: () => void
 }
 
@@ -40,5 +42,6 @@ export const useAdminNavigation = create<AdminNavigation>((set) => ({
   dpdLineId: null,
   openEnterprise: (id) => set({ tab: 'enterprises', enterpriseId: id, dpdLineId: null }),
   openDpdLine: (id) => set({ tab: 'dpd-lines', dpdLineId: id, enterpriseId: null }),
+  openTab: (tab) => set({ tab, enterpriseId: null, dpdLineId: null }),
   taken: () => set({ tab: null, enterpriseId: null, dpdLineId: null }),
 }))

@@ -34,6 +34,8 @@ import {
   type ArchiveRefreshStatus,
   type DpdCredential,
 } from '@/api/admin'
+import { fill } from '@/lib/text'
+import { useLanguage } from '@/locales/LanguageContext'
 import type { Branch } from '@/types'
 
 /** Where the history starts by default: the archive nobody has read yet goes
@@ -57,7 +59,8 @@ const scheduleOptions = (times: string[]) =>
   [...new Set([...HOUR_OPTIONS, ...times])].sort()
 
 /** Shared DPD data cache: one refresh job covering all branches. */
-function ArchiveControls() {
+export function ArchiveControls() {
+  const { t } = useLanguage()
   const qc = useQueryClient()
   const [polling, setPolling] = useState(false)
   const [editingSchedule, setEditingSchedule] = useState(false)
@@ -122,9 +125,9 @@ function ArchiveControls() {
   })
 
   const running = job?.status === 'running'
-  // The job counts each device twice (daily + hourly pass) — report devices.
-  const done = Math.floor((job?.progress_done ?? 0) / 2)
-  const total = Math.ceil((job?.progress_total ?? 0) / 2)
+  const done = job?.progress_done ?? 0
+  const total = job?.progress_total ?? 0
+  const devices = job?.progress_devices
 
   return (
     <Paper withBorder radius="md" p="md">
@@ -272,8 +275,12 @@ function ArchiveControls() {
       {running && total > 0 && (
         <Box mt="sm">
           <Progress value={(done / total) * 100} size="sm" color="amber" animated />
-          <Text size="10px" c="dimmed" mt={2}>
-            {done} / {total} приладів
+          <Text size="xs" mt={4}>
+            {fill(t('dpdReqProgress'), { done, total })}
+            {devices != null && ` · ${fill(t('dpdReqDevices'), { n: devices })}`}
+          </Text>
+          <Text size="xs" c="dimmed">
+            {t('dpdReqHint')}
           </Text>
         </Box>
       )}
