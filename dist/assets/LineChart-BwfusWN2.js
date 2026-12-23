@@ -1,0 +1,1 @@
+import{r as e}from"./rolldown-runtime-BLXQ4ufn.js";import{St as t}from"./vendor-mantine-wgG6zUlY.js";import{B as n,t as r}from"./CartesianChart-PX56joRx.js";var i=e(t()),a=[`axis`],o=i.forwardRef((e,t)=>i.createElement(r,{chartName:`LineChart`,defaultTooltipEventType:`axis`,validateTooltipEventTypes:a,tooltipPayloadSearcher:n,categoricalChartProps:e,ref:t}));export{o as t};
