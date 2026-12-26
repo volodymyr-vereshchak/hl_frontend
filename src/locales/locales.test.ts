@@ -49,7 +49,8 @@ describe('strings of the phone interface', () => {
       for (const m of text.matchAll(/OverviewEmptyError\('[^']*', '(\w+)'\)/g)) used.add(m[1])
     }
     // Words compared against inside a call, not keys.
-    for (const word of ['dpd', 'admin', 'fetching', 'loading-only']) used.delete(word)
+    for (const word of ['dpd', 'admin', 'fetching', 'loading-only', 'granted', 'allowed', 'alarmCases'])
+      used.delete(word)
     used.delete('domain-login-off')
     const missing = [...used].filter((k) => !dict.uk[k] || !dict.ru[k])
     expect(used.size).toBeGreaterThan(80)

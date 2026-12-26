@@ -150,7 +150,12 @@ function tryReauth(baseUrl: string): Promise<boolean> {
   return _reauthPromise
 }
 
-type RequestOptions = RequestInit & { timeout?: number; _reauthTried?: boolean }
+type RequestOptions = RequestInit & {
+  timeout?: number
+  /** One attempt only, also of a request that could be repeated. */
+  once?: boolean
+  _reauthTried?: boolean
+}
 
 const MAX_RETRIES = 3
 const RETRY_DELAY = 1000
@@ -158,9 +163,9 @@ const RETRY_DELAY = 1000
 async function makeRequest<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
   const baseUrl = resolveBaseUrl()
   const url = `${baseUrl}${endpoint}`
-  const { timeout: timeoutOpt, headers, _reauthTried = false, ...rest } = options
+  const { timeout: timeoutOpt, headers, once, signal, _reauthTried = false, ...rest } = options
   const timeout = timeoutOpt ?? timeoutForEndpoint(endpoint)
-  const maxRetries = retriesForEndpoint(endpoint, MAX_RETRIES)
+  const maxRetries = once ? 1 : retriesForEndpoint(endpoint, MAX_RETRIES)
   const method = (rest.method || 'GET').toUpperCase()
   const isIdempotent =
     method === 'GET' || method === 'PUT' || method === 'DELETE' || method === 'HEAD'
@@ -177,8 +182,16 @@ async function makeRequest<T>(endpoint: string, options: RequestOptions = {}): P
     ...rest,
   }
 
+  // Called off by the caller: neither sent again nor taken for a lost session.
+  const checkCancelled = () => {
+    if (signal?.aborted) throw new ApiError('Request cancelled', null, url)
+  }
+
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    checkCancelled()
     const controller = new AbortController()
+    const cancel = () => controller.abort()
+    signal?.addEventListener('abort', cancel)
     const timer = setTimeout(() => controller.abort(), timeout)
     try {
       const response = await fetch(url, { ...requestOptions, signal: controller.signal })
@@ -197,8 +210,11 @@ async function makeRequest<T>(endpoint: string, options: RequestOptions = {}): P
           /* non-JSON error body */
         }
 
+        checkCancelled()
         if (response.status === 401 && !endpoint.startsWith('/auth/')) {
-          if (!_reauthTried && (await tryReauth(baseUrl))) {
+          const renewed = !_reauthTried && (await tryReauth(baseUrl))
+          checkCancelled()
+          if (renewed) {
             return await makeRequest<T>(endpoint, { ...options, _reauthTried: true })
           }
           if (_onSessionLost) {
@@ -218,6 +234,7 @@ async function makeRequest<T>(endpoint: string, options: RequestOptions = {}): P
       return (await response.json()) as T
     } catch (error) {
       clearTimeout(timer)
+      checkCancelled()
 
       if (error instanceof ApiError && error.status && error.status >= 400 && error.status < 500) {
         throw error
@@ -237,6 +254,8 @@ async function makeRequest<T>(endpoint: string, options: RequestOptions = {}): P
       }
 
       await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY * attempt))
+    } finally {
+      signal?.removeEventListener('abort', cancel)
     }
   }
   // Unreachable — loop either returns or throws.
@@ -268,8 +287,13 @@ export const api = {
   /** Multipart upload. Like every POST it is sent once, never retried. */
   postForm: <T>(endpoint: string, form: FormData, params?: QueryParams) =>
     makeRequest<T>(`${endpoint}${buildQuery(params)}`, { method: 'POST', body: form }),
-  put: <T>(endpoint: string, data?: unknown) =>
+  put: <T>(
+    endpoint: string,
+    data?: unknown,
+    options?: Pick<RequestOptions, 'signal' | 'once'>,
+  ) =>
     makeRequest<T>(endpoint, {
+      ...options,
       method: 'PUT',
       body: data !== undefined ? JSON.stringify(data) : undefined,
     }),

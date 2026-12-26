@@ -44,6 +44,11 @@ interface MobileState {
    */
   openDays: { scope: string; days: Record<string, boolean> } | null
   setDayOpen: (scope: string, day: string, open: boolean) => void
+
+  /** Alarm types folded or unfolded by hand in the summary, by 'period:type'. */
+  alarmGroups: Record<string, boolean>
+  setAlarmGroup: (key: string, open: boolean) => void
+  resetAlarmGroups: () => void
 }
 
 /** Lives in memory only: a new launch starts from today again. */
@@ -74,6 +79,9 @@ export const useMobileStore = create<MobileState>()((set) => ({
         days: { ...(s.openDays?.scope === scope ? s.openDays.days : null), [day]: open },
       },
     })),
+  alarmGroups: {},
+  setAlarmGroup: (key, open) => set((s) => ({ alarmGroups: { ...s.alarmGroups, [key]: open } })),
+  resetAlarmGroups: () => set({ alarmGroups: {} }),
 }))
 
 /** Scroll position per address, for Back. */

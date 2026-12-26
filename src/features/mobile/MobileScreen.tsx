@@ -24,7 +24,7 @@ import { useSelectionStore } from '@/store/selectionStore'
 import { cx, fullDay, hourText } from './format'
 import { useMenuContent } from './MenuSheet'
 import { scrollMemory, useMobileStore } from './mobileStore'
-import { archivePath, SUMMARY, useMobileNav, type ScreenName } from './nav'
+import { archivePath, SUMMARY, useMobileNav, type ScreenName, type TabName } from './nav'
 import { Sheet, type SheetContent } from './parts'
 import s from './mobile.module.css'
 
@@ -51,7 +51,7 @@ function archiveTabPath(target: PeriodKind): (own?: PeriodChoice) => string {
 }
 
 interface Props {
-  /** The tab the screen belongs to. */
+  /** The tab the screen belongs to; a screen of no tab leaves all of them plain. */
   screen: ScreenName
   /** Reached only from a record of `screen`, never by its tab. */
   detail?: boolean
@@ -60,12 +60,15 @@ interface Props {
   onTitle?: () => void
   /** Second header line: how fresh the data is. */
   sub: ReactNode
-  onRefresh: () => void
-  refreshing: boolean
+  /** Absent where there is nothing to refresh. */
+  onRefresh?: () => void
+  refreshing?: boolean
   banner?: ReactNode
   /** The content has its final height, so a scroll position can be restored. */
   ready: boolean
   sheet: SheetContent | null
+  /** Stays in place under the scrolling content. */
+  footer?: ReactNode
   children: ReactNode
 }
 
@@ -81,6 +84,7 @@ export function MobileScreen({
   banner,
   ready,
   sheet,
+  footer,
   children,
 }: Props) {
   const { t } = useLanguage()
@@ -100,7 +104,7 @@ export function MobileScreen({
     mainRef.current.scrollTop = navType === 'POP' ? (scrollMemory.get(address) ?? 0) : 0
   }, [address, ready, navType])
 
-  const openTab = (target: ScreenName) => {
+  const openTab = (target: TabName) => {
     if (target === screen && !detail) {
       mainRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
       return
@@ -137,7 +141,13 @@ export function MobileScreen({
       : under?.at
         ? fullDay(under.at) + (under.at.length > 10 ? ` ${hourText(under.at)}` : '')
         : detail && under
-          ? t(under.screen === 'hourly' ? 'mHourlyArchiveGen' : 'mDailyArchiveGen')
+          ? t(
+              under.screen === 'alarmCases'
+                ? 'mAlarmCasesGen'
+                : under.screen === 'hourly'
+                  ? 'mHourlyArchiveGen'
+                  : 'mDailyArchiveGen',
+            )
           : null
 
   return (
@@ -169,14 +179,16 @@ export function MobileScreen({
             <span className={s.sub}>{sub}</span>
           </div>
         )}
-        <button
-          type="button"
-          className={cx(s.iconBtn, refreshing && s.spin)}
-          onClick={onRefresh}
-          aria-label={t('refresh')}
-        >
-          <IconRefresh size={20} />
-        </button>
+        {onRefresh && (
+          <button
+            type="button"
+            className={cx(s.iconBtn, refreshing && s.spin)}
+            onClick={onRefresh}
+            aria-label={t('refresh')}
+          >
+            <IconRefresh size={20} />
+          </button>
+        )}
       </header>
 
       {backTo && (
@@ -197,6 +209,8 @@ export function MobileScreen({
       >
         {children}
       </main>
+
+      {footer && <div className={s.screenFoot}>{footer}</div>}
 
       <nav className={s.nav}>
         {TABS.map(({ name, icon: Icon, labelKey }) => (

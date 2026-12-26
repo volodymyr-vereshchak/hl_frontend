@@ -198,16 +198,18 @@ export function FailureState({
 }
 
 export function EmptyState({
+  icon = <IconDatabaseOff {...STATE_ICON} />,
   title,
   children,
   action,
 }: {
+  icon?: ReactNode
   title: string
   children?: ReactNode
   action?: ReactNode
 }) {
   return (
-    <StateMessage icon={<IconDatabaseOff {...STATE_ICON} />} title={title} action={action}>
+    <StateMessage icon={icon} title={title} action={action}>
       {children}
     </StateMessage>
   )

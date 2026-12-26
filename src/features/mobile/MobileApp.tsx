@@ -3,6 +3,11 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { useLastPeriod } from '@/features/overview/useOverviewData'
 import { rememberDataTime } from '@/lib/lastDataTime'
+import { MobileAlarmCasesPage } from './MobileAlarmCasesPage'
+import { MobileAlarmLinesPage } from './MobileAlarmLinesPage'
+import { MobileAlarmSettingsPage } from './MobileAlarmSettingsPage'
+import { MobileAlarmSetupPage } from './MobileAlarmSetupPage'
+import { MobileAlarmsPage } from './MobileAlarmsPage'
 import { MobileArchivePage } from './MobileArchivePage'
 import { MobileEventsPage } from './MobileEventsPage'
 import { MobileNavProvider } from './nav'
@@ -39,6 +44,11 @@ export function MobileApp() {
         <Route path="archive/hourly" element={<MobileArchivePage key="hourly" kind="hourly" />} />
         <Route path="archive/sys" element={<MobileEventsPage key="sys" type="sys" />} />
         <Route path="archive/edit" element={<MobileEventsPage key="edit" type="edit" />} />
+        <Route path="alarms" element={<MobileAlarmsPage />} />
+        <Route path="alarms/line" element={<MobileAlarmCasesPage />} />
+        <Route path="alarms/settings" element={<MobileAlarmSettingsPage />} />
+        <Route path="alarms/settings/lines" element={<MobileAlarmLinesPage />} />
+        <Route path="alarms/settings/setup" element={<MobileAlarmSetupPage />} />
         <Route path="*" element={<Navigate to="/m/overview" replace />} />
       </Routes>
     </MobileNavProvider>

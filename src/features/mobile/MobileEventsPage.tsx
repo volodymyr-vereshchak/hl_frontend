@@ -1,6 +1,6 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { useLocation, useNavigationType, useSearchParams } from 'react-router-dom'
+import { useLocation, useSearchParams } from 'react-router-dom'
 import type { ArchiveRow } from '@/api/entities'
 import { getArchiveColumns, resolveEditName, type ArchiveColumn } from '@/domain/archiveColumns'
 import { getContractHour } from '@/domain/commercialDay'
@@ -16,13 +16,12 @@ import { useLanguage } from '@/locales/LanguageContext'
 import { hasCounters } from './columns'
 import { clock, cx, dayMonth, fullDay, hourText, nf, rangeLabel } from './format'
 import { MobileScreen } from './MobileScreen'
-import { eventPageMemory } from './mobileStore'
 import { archivePath, useMobileNav, type EventType } from './nav'
 import { ConnectionBanner, EmptyState, FailureState, ScreenSkeleton } from './parts'
 import { screenState } from './screenState'
 import { RowPager } from './Pager'
 import { useArchiveLine } from './useArchiveLine'
-import { EVENT_PAGE_SIZES, useEventPage, useEventPageSize } from './useEventPage'
+import { EVENT_PAGE_SIZES, useEventPage, useEventPageSize, useOpenPage } from './useEventPage'
 import s from './mobile.module.css'
 
 /** A cell of an event, written as the desktop table writes it. */
@@ -113,16 +112,6 @@ const EventList = memo(function EventList({
     </ul>
   )
 })
-
-/** The page of a list, held as its first row, so that another page size keeps the place. */
-function useOpenPage(address: string, size: number) {
-  // Back opens the page that was left; a list opened anew starts from the newest.
-  const returned = useNavigationType() === 'POP'
-  const [first, setFirst] = useState(() => (returned && eventPageMemory.get(address)) || 0)
-  useEffect(() => void eventPageMemory.set(address, first), [address, first])
-  const page = Math.floor(first / size)
-  return [page, (next: number) => setFirst(next * size)] as const
-}
 
 /** The alarms or the changes behind a counter: of a record, or of a whole period. */
 export function MobileEventsPage({ type }: { type: EventType }) {

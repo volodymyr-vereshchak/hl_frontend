@@ -25,37 +25,39 @@ export const wasInside = (router: Router) =>
   isMobilePath(router.state.location.pathname) && entriesUnder(router) > 0
 
 /**
- * Clears the phone interface after a logout or a lost session, so the next
+ * Clears the phone interface after a logout, a session the server ended, or a
+ * login by somebody else than the one whose session ran out, so the next
  * person to log in does not land on the previous one's line, period or sheet,
  * neither at once nor by Back.
  * Theme, language and the choice of interface belong to the device and stay.
  *
  * The router outlives the login screen, hence the address has to be moved.
+ * Resolves once it is.
  */
-export function endMobileSession(router: Router) {
+export async function endMobileSession(router: Router): Promise<void> {
   resetMobileStore()
   // The desktop interface keeps its line over a login, as it always has.
   if (!isMobilePath(router.state.location.pathname)) return
   useSelectionStore.getState().selectLine(null, null)
 
-  const goHome = () => void router.navigate('/m/overview', { replace: true, state: null })
+  const goHome = () => router.navigate('/m/overview', { replace: true, state: null })
   const steps = entriesUnder(router)
   if (!steps) return goHome()
 
   // Step off every sheet and screen first, then replace the lowest of them:
   // whatever is left underneath would stay one Back away.
-  let done = false
-  const finish = () => {
-    if (done) return
-    done = true
-    stop()
-    clearTimeout(timer)
-    goHome()
-  }
-  const key = router.state.location.key
-  const stop = router.subscribe((next) => {
-    if (next.location.key !== key) finish()
+  await new Promise<void>((resolve) => {
+    const finish = () => {
+      stop()
+      clearTimeout(timer)
+      resolve()
+    }
+    const key = router.state.location.key
+    const stop = router.subscribe((next) => {
+      if (next.location.key !== key) finish()
+    })
+    const timer = setTimeout(finish, 500)
+    void router.navigate(-steps)
   })
-  const timer = setTimeout(finish, 500)
-  void router.navigate(-steps)
+  await goHome()
 }

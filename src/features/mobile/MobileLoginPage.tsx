@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { Checkbox, PasswordInput, TextInput } from '@mantine/core'
 import { IconAlertTriangle, IconGauge, IconShieldLock, IconWifiOff } from '@tabler/icons-react'
 import { useUser } from '@/features/auth/UserContext'
+import { isInAndroidApp } from '@/lib/androidApp'
 import { ApiError, isConnectionError } from '@/lib/apiClient'
 import { useLanguage } from '@/locales/LanguageContext'
 import { cx } from './format'
@@ -12,11 +13,11 @@ import s from './mobile.module.css'
  * cover the form the moment it opens.
  */
 export function MobileLoginPage() {
-  const { login, sessionNotice } = useUser()
+  const { login, sessionNotice, expiredUser } = useUser()
   const { t } = useLanguage()
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
-  const [rememberMe, setRememberMe] = useState(false)
+  const [rememberMe, setRememberMe] = useState(isInAndroidApp)
   const [error, setError] = useState<unknown>(null)
   const [loading, setLoading] = useState(false)
 
@@ -63,6 +64,15 @@ export function MobileLoginPage() {
           </div>
         </div>
       )}
+      {expiredUser && !sessionNotice && (
+        <div className={cx(s.alert, s.alertAmber)} style={{ margin: '20px 0 0' }} role="status">
+          <IconShieldLock size={20} />
+          <div>
+            <div className={s.bold}>{t('mSignInAgain')}</div>
+            {t('mSessionExpired')} {isInAndroidApp() && t('mSessionExpiredApp')}
+          </div>
+        </div>
+      )}
       {sessionNotice && (
         <div className={cx(s.alert, s.alertAmber)} style={{ margin: '20px 0 0' }}>
           <IconShieldLock size={20} />
@@ -106,6 +116,7 @@ export function MobileLoginPage() {
           my="md"
           size="md"
           label={t('loginRemember')}
+          description={isInAndroidApp() && t('mRememberHint')}
           checked={rememberMe}
           onChange={(e) => setRememberMe(e.currentTarget.checked)}
         />

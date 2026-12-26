@@ -41,6 +41,8 @@ export function fakeBackend() {
     alarms: [] as Event[],
     /** Overrides the newest hour; otherwise it is computed. */
     lastPeriod: undefined as string | null | undefined,
+    /** Answers of `/notify/…`, or functions of the parameters that make them. */
+    notify: {} as Record<string, unknown>,
     /** Endpoints that fail, by prefix, with a status (null = no answer). */
     failing: new Map<string, number | null>(),
   }
@@ -49,6 +51,10 @@ export function fakeBackend() {
     for (const [prefix, status] of db.failing)
       if (endpoint.startsWith(prefix)) throw new ApiError('failed', status, endpoint)
 
+    if (endpoint in db.notify) {
+      const found = db.notify[endpoint]
+      return typeof found === 'function' ? found(p) : found
+    }
     const ids = p.line_id as number[] | undefined
     const inRange = (period: string) => at(period) >= at(p.from_date) && at(period) <= at(p.to_date)
     const select = (rows: Row[]) =>

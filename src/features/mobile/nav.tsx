@@ -2,7 +2,16 @@ import { createContext, use, useCallback, useEffect, useMemo, useRef, type React
 import { useLocation, useNavigate, type Location } from 'react-router-dom'
 import type { PeriodChoice, PeriodKind } from '@/domain/gasPeriod'
 
-export type ScreenName = 'overview' | PeriodKind
+/** The screens of the bottom bar. */
+export type TabName = 'overview' | PeriodKind
+export type ScreenName =
+  | TabName
+  | 'events'
+  | 'alarms'
+  | 'alarmCases'
+  | 'alarmSettings'
+  | 'alarmLines'
+  | 'alarmSetup'
 /** Alarms and changes: lists reached from a record, with no tab of their own. */
 export type EventType = 'sys' | 'edit'
 
@@ -20,6 +29,21 @@ export type SheetState =
   | { k: 'row'; period: string; index: number }
   /** The chart on the whole screen; `auto` when the phone was turned for it. */
   | { k: 'chart'; auto?: boolean }
+
+const SCREENS: Record<string, ScreenName> = {
+  '/m/archive/daily': 'daily',
+  '/m/archive/hourly': 'hourly',
+  '/m/archive/sys': 'events',
+  '/m/archive/edit': 'events',
+  '/m/alarms': 'alarms',
+  '/m/alarms/line': 'alarmCases',
+  '/m/alarms/settings': 'alarmSettings',
+  '/m/alarms/settings/lines': 'alarmLines',
+  '/m/alarms/settings/setup': 'alarmSetup',
+}
+/** Which screen an address belongs to. */
+const screenOf = (path: string): ScreenName =>
+  SCREENS[path.split('?')[0].replace(/\/+$/, '')] ?? 'overview'
 
 /** In place of a record: the sheet that led on was the summary of the period. */
 export const SUMMARY = 'summary'
@@ -51,6 +75,12 @@ interface NavValue {
   replace: (to: string) => void
   /** Opens a screen on top of `from`: Back returns to it. */
   openFrom: (from: ScreenName, to: string) => void
+  /**
+   * Goes to a screen that can be reached from several places, the menu among
+   * them: back to it if it is already underneath, on top of this one if not.
+   * It is found as it was left, unless the address is `exact`.
+   */
+  visit: (to: string, exact?: boolean) => void
   /**
    * Opens a screen on top of the open sheet of record `at`: Back returns to the
    * sheet, and closing that leaves the screen underneath it.
@@ -142,6 +172,9 @@ export function MobileNavProvider({ children }: { children: ReactNode }) {
 
   const openFrom = useCallback(
     (from: ScreenName, to: string) => {
+      // A second tap must not open the screen twice.
+      if (leaving.current) return
+      leaving.current = true
       // From a sheet, the new screen takes the sheet's entry over.
       const { trail = NO_TRAIL, sheet } = latest.current.state
       navigate(to, { replace: !!sheet, state: { trail: [...trail, { screen: from }] } })
@@ -165,8 +198,11 @@ export function MobileNavProvider({ children }: { children: ReactNode }) {
       const { location: loc, state: cur } = latest.current
       if (leaving.current || cur.trail) return
       leaving.current = true
-      after.current = () =>
+      after.current = () => {
+        // The screen put underneath is not to be left before this one is back.
+        leaving.current = true
         navigate(`${loc.pathname}${loc.search}`, { state: { ...cur, trail: [{ screen }] } })
+      }
       navigate(to, { replace: true })
     },
     [navigate],
@@ -176,17 +212,34 @@ export function MobileNavProvider({ children }: { children: ReactNode }) {
 
   const goBackTo = useCallback(
     (target: ScreenName, then?: (landed: Location) => string | null) => {
-      const { trail = NO_TRAIL } = latest.current.state
+      const { trail = NO_TRAIL, sheet } = latest.current.state
       // A screen left through a sheet takes two entries: its own and the sheet's.
+      // The sheet open here is one more.
       const steps = trail
         .slice(trail.findLastIndex((x) => x.screen === target))
-        .reduce((n, x) => n + (x.at ? 2 : 1), 0)
+        .reduce((n, x) => n + (x.at ? 2 : 1), sheet ? 1 : 0)
       stepBack(() => {
         const to = then?.(latest.current.location)
         if (to) replace(to)
       }, steps)
     },
     [stepBack, replace],
+  )
+
+  const visit = useCallback(
+    (to: string, exact = false) => {
+      const { location: loc, state: cur } = latest.current
+      const here = screenOf(loc.pathname)
+      const target = screenOf(to)
+      if (target === here) {
+        if (exact) replace(to)
+        else closeSheet()
+      }
+      else if (cur.trail?.some((x) => x.screen === target))
+        goBackTo(target, exact ? () => to : undefined)
+      else openFrom(here, to)
+    },
+    [closeSheet, replace, goBackTo, openFrom],
   )
 
   const { trail = NO_TRAIL, sheet } = state
@@ -198,12 +251,13 @@ export function MobileNavProvider({ children }: { children: ReactNode }) {
       closeSheet,
       replace,
       openFrom,
+      visit,
       drill,
       putUnder,
       goBack,
       goBackTo,
     }),
-    [trail, sheet, openSheet, closeSheet, replace, openFrom, drill, putUnder, goBack, goBackTo],
+    [trail, sheet, openSheet, closeSheet, replace, openFrom, visit, drill, putUnder, goBack, goBackTo],
   )
   return <NavContext value={value}>{children}</NavContext>
 }

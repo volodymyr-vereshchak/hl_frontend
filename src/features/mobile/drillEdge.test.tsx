@@ -3,7 +3,7 @@
  * long as their counters, the way back at any depth, and addresses and answers
  * that go wrong. In-memory backend, real router and history.
  */
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MantineProvider } from '@mantine/core'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -20,6 +20,8 @@ vi.mock('@/features/auth/UserContext', () => ({
   useUser: () => ({ user: { username: 'op', role: 'viewer' }, logout: vi.fn() }),
 }))
 vi.setConfig({ testTimeout: 20_000 })
+// The first screen of the file is drawn cold: over a second on a busy machine.
+configure({ asyncUtilTimeout: 5_000 })
 
 const LOW: LineMeta = {
   kind: 'physical',

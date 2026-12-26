@@ -1,8 +1,11 @@
+import { useEffect, useState } from 'react'
 import { useLocalStorage } from '@mantine/hooks'
 import { useQuery } from '@tanstack/react-query'
+import { useNavigationType } from 'react-router-dom'
 import { editArchiveApi, sysArchiveApi } from '@/api/entities'
 import { eventDateRange, type EventSpan } from '@/domain/eventRange'
 import { counterRange } from '@/features/archive/useArchiveData'
+import { eventPageMemory } from './mobileStore'
 import type { EventType } from './nav'
 
 /** Rows on a page of alarms or changes. */
@@ -18,6 +21,16 @@ export function useEventPageSize() {
     getInitialValueInEffect: false,
   })
   return [EVENT_PAGE_SIZES.includes(stored) ? stored : DEFAULT_SIZE, setSize] as const
+}
+
+/** The page of a list, held as its first row, so that another page size keeps the place. */
+export function useOpenPage(address: string, size: number) {
+  // Back opens the page that was left; a list opened anew starts from the newest.
+  const returned = useNavigationType() === 'POP'
+  const [first, setFirst] = useState(() => (returned && eventPageMemory.get(address)) || 0)
+  useEffect(() => void eventPageMemory.set(address, first), [address, first])
+  const page = Math.floor(first / size)
+  return [page, (next: number) => setFirst(next * size)] as const
 }
 
 /**

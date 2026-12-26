@@ -1,16 +1,88 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useMantineColorScheme } from '@mantine/core'
-import { IconChevronRight, IconDeviceDesktop, IconLogout, IconWifiOff } from '@tabler/icons-react'
+import {
+  IconAlertTriangle,
+  IconBell,
+  IconChevronRight,
+  IconDeviceDesktop,
+  IconLogout,
+  IconWifiOff,
+} from '@tabler/icons-react'
 import { useLocation } from 'react-router-dom'
 import { useUser } from '@/features/auth/UserContext'
 import { logoutErrorText } from '@/features/auth/logoutError'
+import { useAndroidApp } from '@/lib/androidApp'
+import { fill, plural } from '@/lib/text'
 import { desktopPathFor, rememberUiChoice } from '@/lib/uiVersion'
 import { languages, type Language } from '@/locales'
 import { useLanguage } from '@/locales/LanguageContext'
 import { cx } from './format'
+import { useMobileStore } from './mobileStore'
 import { useMobileNav } from './nav'
 import { Segmented, type SheetContent } from './parts'
+import { alarmsPath, useAlarmSummary, useNotifySettings } from './useAlarms'
 import s from './mobile.module.css'
+
+/** «Аварії» and «Повідомлення», each with its state in a line where it is known. */
+function AlarmRows() {
+  const { t } = useLanguage()
+  const { visit } = useMobileNav()
+  const summary = useAlarmSummary('last', 'mine', false).data
+  const settings = useNotifySettings().data
+  const { state } = useAndroidApp()
+  const resetGroups = useMobileStore((st) => st.resetAlarmGroups)
+  const unseen = state?.unseen
+
+  const types = settings?.alarms.filter((a) => settings.alarm_ids.includes(a.id)).length
+
+  const alarms = !summary
+    ? null
+    : !summary.lines_total
+      ? t('mNoLinesChosen')
+      : types === 0
+        ? t('mNoTypesChosen')
+        : fill(t('mMenuAlarms'), { n: summary.lines_with_alarms, m: summary.lines_ongoing })
+
+  const choice = settings && [
+    `${settings.lines_total} ${plural(settings.lines_total, t('mLines'))}`,
+    types ? `${types} ${plural(types, t('mAlarmTypes'))}` : t('mNoTypesChosen'),
+  ]
+  const enabled = state && t(state.enabled ? 'mNotifyOn' : 'mNotifyOff')
+  const notify =
+    state?.enabled && state.notifications !== 'granted'
+      ? t('mOnButHidden')
+      : [...(enabled ? [enabled] : []), ...(choice ?? [])].join(' · ')
+
+  const row = (icon: ReactNode, title: string, note: string | null, open: () => void, mark?: string) => (
+    <button type="button" className={s.pick} onClick={open}>
+      {icon}
+      <span className={s.pickText}>
+        <span className={s.bold}>{title}</span>
+        {mark && <span className={cx(s.tag, s.tagAmber, s.pickMark)}>{mark}</span>}
+        {note && <span className={s.pickNote}>{note}</span>}
+      </span>
+      <IconChevronRight size={20} />
+    </button>
+  )
+  const openAlarms = () => {
+    if (!unseen) return visit('/m/alarms')
+    // All of them in sight: the period that has them, no group folded.
+    resetGroups()
+    visit(`${alarmsPath(unseen.period, 'mine')}&open=all`, true)
+  }
+  return (
+    <>
+      {row(<IconAlertTriangle size={20} />, t('mAlarms'), alarms, openAlarms)}
+      {row(
+        <IconBell size={20} />,
+        t('mNotifications'),
+        notify,
+        () => visit('/m/alarms/settings'),
+        state?.update ? t('mUpdateMark') : undefined,
+      )}
+    </>
+  )
+}
 
 function MenuBody() {
   const { t, currentLanguage, changeLanguage } = useLanguage()
@@ -54,6 +126,8 @@ function MenuBody() {
           </div>
         </div>
       </div>
+
+      <AlarmRows />
 
       <div className={s.cap} style={{ marginTop: 12 }}>
         {t('mTheme')}

@@ -54,8 +54,16 @@ export interface TreeBranch {
   lumgs: TreeLumg[]
 }
 
+/** A branch and its ЛУМГ by name only, those without a single line included. */
+export interface TreePlace {
+  id: number
+  name: string
+  lumgs: { id: number; name: string }[]
+}
+
 interface LoadedTree {
   branches: TreeBranch[]
+  places: TreePlace[]
   /** Kinds of lines whose request failed: the tree is shown without them. */
   failedKinds: LineKind[]
 }
@@ -178,14 +186,24 @@ const treeOptions = queryOptions({
         for (const line of [...lumg.virtualLines, ...lumg.dpdLines]) line.info = { ...base }
       }
     }
-    return { branches: tree, failedKinds }
+    const places = branches.map((b) => ({
+      id: b.id,
+      name: b.name,
+      lumgs: lumgs
+        .filter((l) => l.branch_id === b.id)
+        .map((l) => ({ id: l.id, name: l.name ?? `ЛУМГ ${l.id}` })),
+    }))
+    return { branches: tree, places, failedKinds }
   },
 })
 
 const selectBranches = (loaded: LoadedTree) => loaded.branches
+const selectPlaces = (loaded: LoadedTree) => loaded.places
 const selectFailedKinds = (loaded: LoadedTree) => loaded.failedKinds
 
 export const useTreeData = () => useQuery({ ...treeOptions, select: selectBranches })
+
+export const useTreePlaces = () => useQuery({ ...treeOptions, select: selectPlaces }).data
 
 /** What the tree is missing, for a reader about to conclude a line is gone. */
 export const useTreeFailedKinds = () => useQuery({ ...treeOptions, select: selectFailedKinds }).data
